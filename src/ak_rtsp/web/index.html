@@ -20,10 +20,11 @@ main{max-width:1060px;margin:0 auto;padding:18px 22px 40px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:16px}
 .card{background:linear-gradient(180deg,var(--card),#0c1826);border:1px solid var(--line);border-radius:16px;padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.25)}
 .card h3{margin:0 0 14px;font-size:15px;letter-spacing:.3px;color:var(--brand-hi);font-weight:600}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed #1a2d46}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px dashed #1a2d46;flex-wrap:wrap}
 .row:last-child{border-bottom:0}.row small,.hint{color:var(--mut);font-size:12.5px}
-.seg{display:inline-flex;background:var(--card2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.seg button{background:none;border:0;color:var(--mut);padding:7px 14px;font:inherit;cursor:pointer}
+.seg{display:inline-flex;background:var(--card2);border:1px solid var(--line);border-radius:10px;overflow:hidden;flex-shrink:0;max-width:100%}
+.seg button{background:none;border:0;color:var(--mut);padding:7px 14px;font:inherit;cursor:pointer;white-space:nowrap}
+.seg.sm button{padding:6px 9px;font-size:13px}
 .seg button.on{background:var(--brand);color:#fff}
 .sw{position:relative;width:46px;height:26px;flex:none;display:inline-block}.sw input{display:none}
 .sw span{position:absolute;inset:0;background:#24364f;border-radius:99px;transition:.2s;cursor:pointer}
@@ -105,7 +106,7 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
   <div class="row"><span>Record to SD</span><label class="sw"><input type="checkbox" data-p="record.enabled"><span></span></label></div>
   <div class="row"><span>Record only on motion</span><label class="sw"><input type="checkbox" data-p="record.on_motion"><span></span></label></div>
   <div class="row"><span>Loop recording (overwrite oldest)</span><label class="sw"><input type="checkbox" data-p="record.loop"><span></span></label></div>
-  <div class="row"><span>Segment length</span><div class="seg" data-p="record.segment_sec"><button data-v="60">1 m</button><button data-v="300">5 m</button><button data-v="600">10 m</button><button data-v="900">15 m</button><button data-v="1800">30 m</button></div></div>
+  <div class="row"><span>Segment length</span><div class="seg sm" data-p="record.segment_sec"><button data-v="60">1m</button><button data-v="300">5m</button><button data-v="600">10m</button><button data-v="900">15m</button><button data-v="1800">30m</button></div></div>
   <div class="row"><span>Min. free space (MB)</span><span><input type="range" min="50" max="2000" step="50" data-p="record.min_free_mb"> <b class="val"></b></span></div>
   <div class="row"><span>Recorder state</span><span id="rst" class="val">–</span></div>
   <div class="row"><span>Current file</span><span id="rfile" class="val">–</span></div>
