@@ -536,15 +536,16 @@ static void handle(req_t *r)
 
     char name[64]; form_get(r->query, "name", name, sizeof name);
     if (!strcmp(api, "records")) {
-        size_t cap = 32768; char *b = malloc(cap); if (!b) { jerr(r->fd, 500, "mem"); return; }
+        size_t cap = 32768, max_cap = 512 * 1024;
+        char *b = malloc(cap); if (!b) { jerr(r->fd, 500, "mem"); return; }
         size_t o = 0;
-        o += snprintf(b + o, cap - o, "{\"ok\":1,\"mounted\":%d,\"files\":[", recorder_sd_mounted());
+        o += (size_t)snprintf(b + o, cap - o, "{\"ok\":1,\"mounted\":%d,\"files\":[", recorder_sd_mounted());
         if (recorder_sd_mounted()) {
             DIR *d = opendir(RECORD_DIR);
             if (d) {
                 char cur[128]; recorder_get_current_file(cur, sizeof cur);
                 struct dirent *ent; int first = 1;
-                while ((ent = readdir(d)) != NULL && o + 256 < cap) {
+                while ((ent = readdir(d)) != NULL) {
                     if (ent->d_name[0] == '.') continue;
                     char fp[384]; snprintf(fp, sizeof fp, "%s/%s", RECORD_DIR, ent->d_name);
                     struct stat sb; if (stat(fp, &sb) != 0) continue;
@@ -552,7 +553,13 @@ static void handle(req_t *r)
                         DIR *sub = opendir(fp);
                         if (!sub) continue;
                         struct dirent *sent;
-                        while ((sent = readdir(sub)) != NULL && o + 256 < cap) {
+                        while ((sent = readdir(sub)) != NULL) {
+                            if (o + 320 >= cap) {
+                                if (cap >= max_cap) break;
+                                size_t ncap = cap * 2; if (ncap > max_cap) ncap = max_cap;
+                                char *nb = realloc(b, ncap); if (!nb) break;
+                                b = nb; cap = ncap;
+                            }
                             size_t l = strlen(sent->d_name);
                             if (l < 5 || strcmp(sent->d_name + l - 4, ".avi") != 0) continue;
                             char rel[160], sfp[512], en[200];
@@ -561,17 +568,23 @@ static void handle(req_t *r)
                             struct stat ssb; if (stat(sfp, &ssb) != 0) continue;
                             json_esc(rel, en, sizeof en);
                             int act = !strcmp(rel, cur);
-                            o += snprintf(b + o, cap - o, "%s{\"n\":\"%s\",\"s\":%llu,\"t\":%ld,\"a\":%d}",
+                            o += (size_t)snprintf(b + o, cap - o, "%s{\"n\":\"%s\",\"s\":%llu,\"t\":%ld,\"a\":%d}",
                                           first ? "" : ",", en, (unsigned long long)ssb.st_size, (long)ssb.st_mtime, act);
                             first = 0;
                         }
                         closedir(sub);
                     } else {
+                        if (o + 320 >= cap) {
+                            if (cap >= max_cap) break;
+                            size_t ncap = cap * 2; if (ncap > max_cap) ncap = max_cap;
+                            char *nb = realloc(b, ncap); if (!nb) break;
+                            b = nb; cap = ncap;
+                        }
                         size_t l = strlen(ent->d_name);
                         if (l < 5 || strcmp(ent->d_name + l - 4, ".avi") != 0) continue;
                         char en[128]; json_esc(ent->d_name, en, sizeof en);
                         int act = !strcmp(ent->d_name, cur);
-                        o += snprintf(b + o, cap - o, "%s{\"n\":\"%s\",\"s\":%llu,\"t\":%ld,\"a\":%d}",
+                        o += (size_t)snprintf(b + o, cap - o, "%s{\"n\":\"%s\",\"s\":%llu,\"t\":%ld,\"a\":%d}",
                                       first ? "" : ",", en, (unsigned long long)sb.st_size, (long)sb.st_mtime, act);
                         first = 0;
                     }
