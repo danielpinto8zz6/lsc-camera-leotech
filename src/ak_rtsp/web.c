@@ -36,10 +36,12 @@
 
 const char *build_version_string(void);
 
-#define MAX_SESS 6
+#define MAX_SESS      6
+#define MAX_WEB_CONNS 8
 static char            g_sess[MAX_SESS][33];
 static int             g_sess_next = 0;
 static pthread_mutex_t g_web_lock = PTHREAD_MUTEX_INITIALIZER;
+static int             g_web_conns = 0;
 static int             g_fail_count = 0;
 static time_t          g_fail_until = 0;
 
@@ -126,15 +128,13 @@ int web_reset_password(void)
     return 0;
 }
 
-static const char *sess_new(void)
+static void sess_new(char out[33])
 {
-    static char tok[33];
     pthread_mutex_lock(&g_web_lock);
     rand_hex(g_sess[g_sess_next], 16);
-    snprintf(tok, sizeof tok, "%s", g_sess[g_sess_next]);
+    snprintf(out, 33, "%s", g_sess[g_sess_next]);
     g_sess_next = (g_sess_next + 1) % MAX_SESS;
     pthread_mutex_unlock(&g_web_lock);
-    return tok;
 }
 
 static int sess_ok(const char *tok)
@@ -171,7 +171,7 @@ static int wall(int fd, const void *b, size_t n)
 static void respond(int fd, int code, const char *ctype, const char *extra_hdr, const char *body, size_t blen)
 {
     char h[512];
-    const char *st = code == 200 ? "OK" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" : code == 413 ? "Too Large" : code == 429 ? "Too Many" : "Error";
+    const char *st = code == 200 ? "OK" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 405 ? "Method Not Allowed" : code == 413 ? "Too Large" : code == 429 ? "Too Many" : code == 503 ? "Service Unavailable" : "Error";
     int n = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
                      "X-Frame-Options: DENY\r\nConnection: close\r\n%s\r\n", code, st, ctype, blen, extra_hdr ? extra_hdr : "");
     wall(fd, h, n);
@@ -268,10 +268,12 @@ static void state_json(int fd)
     speaker_list(list, sizeof list); speaker_list_user(ulist, sizeof ulist);
     o += snprintf(b + o, cap - o, "\"builtin\":[");
     int first = 1;
-    for (char *t = strtok(list, " "); t; t = strtok(NULL, " ")) { o += snprintf(b + o, cap - o, "%s\"%s\"", first ? "" : ",", t); first = 0; }
+    char *sp = NULL;
+    for (char *t = strtok_r(list, " ", &sp); t; t = strtok_r(NULL, " ", &sp)) { o += snprintf(b + o, cap - o, "%s\"%s\"", first ? "" : ",", t); first = 0; }
     o += snprintf(b + o, cap - o, "],\"user\":[");
     first = 1;
-    for (char *t = strtok(ulist, " "); t; t = strtok(NULL, " ")) {
+    sp = NULL;
+    for (char *t = strtok_r(ulist, " ", &sp); t; t = strtok_r(NULL, " ", &sp)) {
         char *c2 = strchr(t, ':'); long ds = 0; if (c2) { *c2 = 0; ds = atol(c2 + 1); }
         o += snprintf(b + o, cap - o, "%s{\"n\":\"%s\",\"s\":%ld.%ld}", first ? "" : ",", t, ds / 10, ds % 10); first = 0;
     }
@@ -364,14 +366,23 @@ static void handle(req_t *r)
             if (strlen(pw) < 6) { jerr2(r->fd, 400, "short", "password must have at least 6 characters"); return; }
             if (pass_store(pw)) { jerr(r->fd, 500, "cannot save"); return; }
         } else {
-            if (time(NULL) < g_fail_until) { jerr2(r->fd, 429, "toomany", "too many attempts, wait a moment"); return; }
+            pthread_mutex_lock(&g_web_lock);
+            int blocked = (time(NULL) < g_fail_until);
+            pthread_mutex_unlock(&g_web_lock);
+            if (blocked) { jerr2(r->fd, 429, "toomany", "too many attempts, wait a moment"); return; }
             if (!pass_check(pw)) {
+                pthread_mutex_lock(&g_web_lock);
                 if (++g_fail_count >= 5) { g_fail_until = time(NULL) + 30; g_fail_count = 0; }
+                pthread_mutex_unlock(&g_web_lock);
                 sleep(1); jerr2(r->fd, 401, "badpass", "wrong password"); return;
             }
+            pthread_mutex_lock(&g_web_lock);
             g_fail_count = 0;
+            pthread_mutex_unlock(&g_web_lock);
         }
-        char hdr[128]; snprintf(hdr, sizeof hdr, "Set-Cookie: sid=%s; Path=/; HttpOnly; SameSite=Strict\r\n", sess_new());
+        char sid[33], hdr[128];
+        sess_new(sid);
+        snprintf(hdr, sizeof hdr, "Set-Cookie: sid=%s; Path=/; HttpOnly; SameSite=Strict\r\n", sid);
         respond(r->fd, 200, "application/json", hdr, "{\"ok\":1}", 8); return;
     }
     if (!authed) { jerr(r->fd, 401, "not logged in"); return; }
@@ -649,6 +660,9 @@ static void *web_conn(void *arg)
     parse_and_handle(fd);
     shutdown(fd, SHUT_WR);
     close(fd);
+    pthread_mutex_lock(&g_web_lock);
+    g_web_conns--;
+    pthread_mutex_unlock(&g_web_lock);
     return NULL;
 }
 
@@ -663,10 +677,24 @@ static void *web_loop(void *arg)
     for (;;) {
         int fd = accept(s, NULL, NULL);
         if (fd < 0) { if (errno != EINTR) sleep(1); continue; }
+        pthread_mutex_lock(&g_web_lock);
+        int busy = (g_web_conns >= MAX_WEB_CONNS);
+        if (!busy) g_web_conns++;
+        pthread_mutex_unlock(&g_web_lock);
+        if (busy) {
+            jerr(fd, 503, "server busy");
+            close(fd);
+            continue;
+        }
         pthread_t t; pthread_attr_t at; pthread_attr_init(&at);
         pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
         pthread_attr_setstacksize(&at, 128 * 1024);
-        if (pthread_create(&t, &at, web_conn, (void *)(long)fd) != 0) close(fd);
+        if (pthread_create(&t, &at, web_conn, (void *)(long)fd) != 0) {
+            pthread_mutex_lock(&g_web_lock);
+            g_web_conns--;
+            pthread_mutex_unlock(&g_web_lock);
+            close(fd);
+        }
         pthread_attr_destroy(&at);
     }
     return NULL;

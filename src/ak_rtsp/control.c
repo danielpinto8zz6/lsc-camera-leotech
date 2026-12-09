@@ -590,8 +590,9 @@ int control_load_config(void)
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '#' || *p == '\n' || *p == '\0') continue;
-        char *param = strtok(p, " \t\r\n");
-        char *value = strtok(NULL, " \t\r\n");
+        char *sp = NULL;
+        char *param = strtok_r(p, " \t\r\n", &sp);
+        char *value = strtok_r(NULL, " \t\r\n", &sp);
         if (!param || !value) continue;
         do_set(-1, param, value);
         count++;
@@ -624,22 +625,23 @@ static void handle_control_client(int fd)
         if (n < 0) return;
         if (n == 0) continue;
 
-        char *cmd = strtok(line, " ");
+        char *sp = NULL;
+        char *cmd = strtok_r(line, " ", &sp);
         if (!cmd) continue;
 
         if (!strcasecmp(cmd, "LIST")) {
             do_list(fd);
         } else if (!strcasecmp(cmd, "GET")) {
-            char *param = strtok(NULL, " ");
+            char *param = strtok_r(NULL, " ", &sp);
             if (!param) { reply(fd, "ERR GET requires a param name"); continue; }
             do_get(fd, param);
         } else if (!strcasecmp(cmd, "SET")) {
-            char *param = strtok(NULL, " ");
-            char *value = strtok(NULL, " ");
+            char *param = strtok_r(NULL, " ", &sp);
+            char *value = strtok_r(NULL, " ", &sp);
             if (!param || !value) { reply(fd, "ERR SET requires param and value"); continue; }
             do_set(fd, param, value);
         } else if (!strcasecmp(cmd, "LOGS")) {
-            char *nstr = strtok(NULL, " ");
+            char *nstr = strtok_r(NULL, " ", &sp);
             unsigned want = nstr ? (unsigned)atoi(nstr) : 80;
             pthread_mutex_lock(&g_log_ring_lock);
             unsigned total = g_log_ring_n, have = total < LOG_RING_LINES ? total : LOG_RING_LINES;
@@ -657,7 +659,7 @@ static void handle_control_client(int fd)
             reply(fd, "audio.playback_running=%d fd=%d writes=%u errs=%u last_ret=%d last_errno=%d playing=%d",
                   audio_playback_running(), audio_playback_fd(), g_play_writes, g_play_errs, g_play_last_ret, g_play_last_errno, speaker_is_playing());
         } else if (!strcasecmp(cmd, "PLAY")) {
-            char *name = strtok(NULL, " ");
+            char *name = strtok_r(NULL, " ", &sp);
             if (!name) { reply(fd, "ERR PLAY requires a sound name (see SOUNDS)"); continue; }
             if (speaker_play(name) == 0) reply(fd, "OK playing %s", name);
             else reply(fd, "ERR unknown sound %s", name);
@@ -669,18 +671,18 @@ static void handle_control_client(int fd)
             struct timeval tv = {0}; gettimeofday(&tv, NULL);
             reply(fd, "leo_mono_ms=%lld mono rc=%d %lld.%09ld errno=%d real rc=%d %lld tod=%lld time=%lld sizeof(time_t)=%d", leo_mono_ms(), ra, (long long)a.tv_sec, a.tv_nsec, errno, rb, (long long)b.tv_sec, (long long)tv.tv_sec, (long long)time(NULL), (int)sizeof(time_t));
         } else if (!strcasecmp(cmd, "QRWIFI")) {    /* LEO build17: QRWIFI [CANCEL|STATUS] */
-            char *a = strtok(NULL, " ");
+            char *a = strtok_r(NULL, " ", &sp);
             if (a && !strcasecmp(a, "CANCEL")) { qr_cancel(); reply(fd, "OK cancel"); }
             else if (a && !strcasecmp(a, "STATUS")) reply(fd, "qr.status=%s running=%d", qr_status(), qr_running());
             else { int rc = qr_wifi_start(120); reply(fd, rc == 0 ? "OK scanning 120 s" : rc == 1 ? "OK already scanning" : "ERR start"); }
         } else if (!strcasecmp(cmd, "WEBPASS")) {   /* LEO build13: WEBPASS RESET */
-            char *arg1 = strtok(NULL, " "); if (arg1 && !strcasecmp(arg1, "RESET")) { web_reset_password(); reply(fd, "OK web password cleared"); }
+            char *arg1 = strtok_r(NULL, " ", &sp); if (arg1 && !strcasecmp(arg1, "RESET")) { web_reset_password(); reply(fd, "OK web password cleared"); }
             else reply(fd, "ERR usage: WEBPASS RESET");
         } else if (!strcasecmp(cmd, "SOUNDS")) {
             char list[512]; speaker_list(list, sizeof list);
             reply(fd, "sounds=%s", list);
         } else if (!strcasecmp(cmd, "OTA")) {
-            char *sub = strtok(NULL, " ");
+            char *sub = strtok_r(NULL, " ", &sp);
             if (sub && !strcasecmp(sub, "ENABLE")) {
                 int sec = ota_enable();
                 reply(fd, "OK ota enabled for %d s - send image to port %d", sec, OTA_PORT);

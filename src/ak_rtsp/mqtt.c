@@ -365,8 +365,10 @@ static void publish_discovery(void)
     char list[1024], ulist[1024], names[MAX_SOUNDS][44]; int n = 0;
     speaker_list(list, sizeof list);
     speaker_list_user(ulist, sizeof ulist);
-    for (char *t = strtok(list, " "); t && n < MAX_SOUNDS; t = strtok(NULL, " ")) snprintf(names[n++], 44, "%s", t);
-    for (char *t = strtok(ulist, " "); t && n < MAX_SOUNDS; t = strtok(NULL, " ")) {
+    char *sp = NULL;
+    for (char *t = strtok_r(list, " ", &sp); t && n < MAX_SOUNDS; t = strtok_r(NULL, " ", &sp)) snprintf(names[n++], 44, "%s", t);
+    sp = NULL;
+    for (char *t = strtok_r(ulist, " ", &sp); t && n < MAX_SOUNDS; t = strtok_r(NULL, " ", &sp)) {
         char *c = strchr(t, ':'); if (c) *c = 0;
         snprintf(names[n++], 44, "%s", t);
     }
