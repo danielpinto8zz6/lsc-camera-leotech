@@ -26,9 +26,10 @@ static pthread_t       g_tid;
 static volatile int    g_running     = 0;
 static volatile int    g_detected    = 0;
 
-static int g_enabled     = 1;
-static int g_sensitivity = 50;
-static int g_hold_sec    = 10;
+static int       g_enabled           = 1;
+static int       g_sensitivity       = 50;
+static int       g_hold_sec          = 10;
+static long long g_suppress_until_ms = 0;
 
 static long long now_ms(void)
 {
@@ -57,7 +58,6 @@ static void compute_blocks(const uint8_t *y, uint8_t out[N_BLOCKS])
 static void *motion_loop(void *arg)
 {
     (void)arg;
-    uint8_t *frame_copy = malloc(SUB_W * SUB_H);
     uint8_t  bg[N_BLOCKS];
     uint8_t  cur[N_BLOCKS];
     uint8_t  active[N_BLOCKS];
@@ -71,12 +71,13 @@ static void *motion_loop(void *arg)
         usleep(POLL_US);
 
         pthread_mutex_lock(&g_lock);
-        int en   = g_enabled;
-        int sens = g_sensitivity;
-        int hold = g_hold_sec;
+        int       en       = g_enabled;
+        int       sens     = g_sensitivity;
+        int       hold     = g_hold_sec;
+        long long sup_end  = g_suppress_until_ms;
         pthread_mutex_unlock(&g_lock);
 
-        if (!en || !frame_copy || !g_vi_sub_bufs[0] ||
+        if (!en || !g_vi_sub_bufs[0] ||
             g_vi_sub_buf_sizes[0] < (uint32_t)(SUB_W * SUB_H)) {
             have_bg = 0;
             consec  = 0;
@@ -87,8 +88,18 @@ static void *motion_loop(void *arg)
             continue;
         }
 
-        memcpy(frame_copy, g_vi_sub_bufs[0], SUB_W * SUB_H);
-        compute_blocks(frame_copy, cur);
+        long long now = now_ms();
+        if (now < sup_end) {
+            have_bg = 0;
+            consec  = 0;
+            if (g_detected && now - last_mot_ms >= (long long)hold * 1000LL) {
+                g_detected = 0;
+                printf("[motion] cleared\n");
+            }
+            continue;
+        }
+
+        compute_blocks((const uint8_t *)g_vi_sub_bufs[0], cur);
 
         if (!have_bg) {
             memcpy(bg, cur, sizeof(bg));
@@ -152,7 +163,6 @@ static void *motion_loop(void *arg)
         for (int i = 0; i < N_BLOCKS; i++)
             bg[i] = (uint8_t)(((int)bg[i] * 3 + (int)cur[i] + 2) / 4);
 
-        long long now = now_ms();
         if (clustered >= min_blocks) {
             if (++consec >= 4) {
                 last_mot_ms = now;
@@ -171,7 +181,6 @@ static void *motion_loop(void *arg)
         }
     }
 
-    free(frame_copy);
     printf("[motion] detector stopped\n");
     return NULL;
 }
@@ -248,4 +257,14 @@ int motion_get_hold_sec(void)
     int v = g_hold_sec;
     pthread_mutex_unlock(&g_lock);
     return v;
+}
+
+void motion_suppress_ms(int ms)
+{
+    if (ms <= 0) return;
+    long long until = now_ms() + (long long)ms;
+    pthread_mutex_lock(&g_lock);
+    if (until > g_suppress_until_ms)
+        g_suppress_until_ms = until;
+    pthread_mutex_unlock(&g_lock);
 }

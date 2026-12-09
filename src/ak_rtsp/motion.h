@@ -18,3 +18,7 @@ int  motion_get_sensitivity(void);
 
 void motion_set_hold_sec(int sec);     /* 3..300 (default 10) */
 int  motion_get_hold_sec(void);
+
+/* Temporarily suppress new motion triggers and re-learn background (e.g.
+ * during IR LED probe or day/night filter switches). */
+void motion_suppress_ms(int ms);

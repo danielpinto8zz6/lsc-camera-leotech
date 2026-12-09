@@ -9,6 +9,7 @@
 #include "ircut.h"
 #include "ae.h"
 #include "night.h"
+#include "motion.h"
 
 /* -------------------------------------------------------------------------
  * Auto day/night mode.
@@ -135,6 +136,7 @@ static void set_frame_rate(int fps, int vts)
 static void switch_to_night(void)
 {
     printf("[night] hw_exp sustained high -> switching to NIGHT mode\n");
+    motion_suppress_ms(4000);
     ircut_switch(1);
     set_frame_rate(NIGHT_FPS, NIGHT_VTS);
     /* Full night ISP calibration (2026-07-05) — replaces the old
@@ -172,6 +174,7 @@ static void switch_to_night(void)
 static void switch_to_day(void)
 {
     printf("[night] hw_exp sustained low -> switching to DAY mode\n");
+    motion_suppress_ms(4000);
     ircut_switch(0);
     set_frame_rate(DAY_FPS, DAY_VTS);
     /* Restore the day ISP calibration (see switch_to_night()'s comment) —
@@ -275,6 +278,7 @@ static void *night_loop(void *arg)
          * light before clicking the solenoid and switching to DAY mode. */
         if (!desired_night && g_is_night &&
             ircut_get_ir_led_mode() == IR_LED_AUTO && ircut_ir_led_is_on()) {
+            motion_suppress_ms(4000);
             ircut_ir_led_probe_off(1);
             for (int i = 0; i < 12 && g_night_running; i++)
                 usleep(100000);
@@ -285,6 +289,7 @@ static void *night_loop(void *arg)
             if (ae_get_last_stats(&lum, &hw_exp, &hw_sgain, &hw_isp) == 0) {
                 uint32_t probe_ev = compute_ev(hw_exp, hw_sgain, hw_isp);
                 if (probe_ev >= t.day_hw_exp) {
+                    motion_suppress_ms(3000);
                     ircut_ir_led_probe_off(0);
                     confirm = 0;
                     last_switch_ms = now_ms();
@@ -293,6 +298,7 @@ static void *night_loop(void *arg)
                     continue;
                 }
             }
+            motion_suppress_ms(3000);
             ircut_ir_led_probe_off(0);
         }
 
