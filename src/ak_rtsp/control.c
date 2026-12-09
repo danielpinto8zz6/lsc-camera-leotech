@@ -32,7 +32,10 @@ const char *build_version_string(void);  /* version.c (always rebuilt) */
 #define CONTROL_PORT 8091
 
 static volatile int    g_control_running;
+static int             g_control_lan_bind = 0;
 static pthread_t       g_control_tid;
+
+void control_set_lan_bind(int en) { g_control_lan_bind = en ? 1 : 0; }
 static pthread_t       g_log_tid;
 static int             g_server_fd = -1;
 
@@ -714,7 +717,7 @@ static void *control_accept_loop(void *arg)
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_addr.s_addr = htonl(g_control_lan_bind ? INADDR_ANY : INADDR_LOOPBACK);
     addr.sin_port        = htons(CONTROL_PORT);
 
     if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
@@ -725,7 +728,8 @@ static void *control_accept_loop(void *arg)
     }
 
     g_server_fd = server_fd;
-    printf("[control] tuning server listening on port %d\n", CONTROL_PORT);
+    printf("[control] tuning server listening on %s:%d\n",
+           g_control_lan_bind ? "0.0.0.0" : "127.0.0.1", CONTROL_PORT);
 
     while (g_control_running) {
         struct sockaddr_in client_addr;

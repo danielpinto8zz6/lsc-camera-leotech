@@ -18,6 +18,7 @@
  * printf-producing init) so the stdout tee captures the full boot log, not
  * just ae/night's own logging. control_stop() on shutdown. */
 
+void control_set_lan_bind(int en); /* 0 = loopback only (default), 1 = 0.0.0.0 */
 int  control_start(void);
 void control_stop(void);
 

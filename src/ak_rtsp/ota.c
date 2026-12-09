@@ -29,8 +29,11 @@
 
 static volatile time_t g_enabled_until = 0;
 static volatile int    g_busy = 0;
+static int             g_ota_lan_bind = 0;
 static char            g_status[128] = "idle";
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void ota_set_lan_bind(int en) { g_ota_lan_bind = en ? 1 : 0; }
 
 static void set_status(const char *s)
 {
@@ -225,9 +228,12 @@ static void *ota_loop(void *arg)
     if (sfd < 0) { perror("[ota] socket"); return NULL; }
     int opt = 1; setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
     struct sockaddr_in a; memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET; a.sin_addr.s_addr = INADDR_ANY; a.sin_port = htons(OTA_PORT);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(g_ota_lan_bind ? INADDR_ANY : INADDR_LOOPBACK);
+    a.sin_port = htons(OTA_PORT);
     if (bind(sfd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(sfd, 1) < 0) { perror("[ota] bind/listen"); close(sfd); return NULL; }
-    printf("[ota] update server listening on port %d (enable via OTA ENABLE on 8091)\n", OTA_PORT);
+    printf("[ota] update server listening on %s:%d (enable via OTA ENABLE on 8091)\n",
+           g_ota_lan_bind ? "0.0.0.0" : "127.0.0.1", OTA_PORT);
     for (;;) {
         int fd = accept(sfd, NULL, NULL);
         if (fd < 0) { if (errno == EINTR) continue; sleep(1); continue; }

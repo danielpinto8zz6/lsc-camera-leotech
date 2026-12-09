@@ -199,22 +199,29 @@ static void close_devices(void)
  * ------------------------------------------------------------------------- */
 int main(int argc, char **argv)
 {
-    /* Very first thing: tees stdout so the TCP tuning server's debug log
-     * view gets the FULL boot log (ISP/VI/VENC init, not just ae/night's
-     * own printf calls). See control.c for why this is a stdout tee rather
-     * than per-callsite logging changes. */
-    control_start();
-
     int         no_isp_init       = 0;
+    int         lan_debug         = 0;
     const char *grab_then_exit    = NULL;
     int i;
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--no-isp-init") == 0) {
             no_isp_init = 1;
+        } else if (strcmp(argv[i], "--lan-debug") == 0) {
+            lan_debug = 1;
         } else if (strcmp(argv[i], "--grab-then-exit") == 0 && i + 1 < argc) {
             grab_then_exit = argv[++i];
         }
     }
+
+    /* Very first thing: tees stdout so the TCP tuning server's debug log
+     * view gets the FULL boot log (ISP/VI/VENC init, not just ae/night's
+     * own printf calls). See control.c for why this is a stdout tee rather
+     * than per-callsite logging changes. */
+    if (lan_debug) {
+        control_set_lan_bind(1);
+        ota_set_lan_bind(1);
+    }
+    control_start();
 
     print_build_info();
     signal(SIGUSR1, sigusr1_handler);

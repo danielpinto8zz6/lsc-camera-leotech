@@ -12,6 +12,7 @@
 #define OTA_APP_SIZE    5242880
 #define OTA_WINDOW_SEC  300
 
+void ota_set_lan_bind(int en);   /* 0 = loopback only (default), 1 = 0.0.0.0 */
 int  ota_start(void);
 int  ota_enable(void);           /* returns seconds the window stays open */
 int  ota_window_left(void);      /* 0 = closed */
