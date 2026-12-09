@@ -282,6 +282,25 @@ static char *read_body(int fd, long len, long max)
     return b;
 }
 
+static unsigned long web_mem_avail_kb(const struct sysinfo *si)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char line[128];
+        long avail = -1, mfree = -1, bufs = 0, cached = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "MemAvailable: %ld kB", &avail) == 1) break;
+            sscanf(line, "MemFree: %ld kB", &mfree);
+            sscanf(line, "Buffers: %ld kB", &bufs);
+            sscanf(line, "Cached: %ld kB", &cached);
+        }
+        fclose(f);
+        if (avail >= 0) return (unsigned long)avail;
+        if (mfree >= 0) return (unsigned long)(mfree + bufs + cached);
+    }
+    return (unsigned long)(((uint64_t)si->freeram * (si->mem_unit ? si->mem_unit : 1)) / 1024ULL);
+}
+
 /* ---------------- state JSON ---------------- */
 static void state_json(int fd)
 {
@@ -298,7 +317,7 @@ static void state_json(int fd)
     net_ip_copy(ip, sizeof ip);
     json_esc(build_version_string(), e, sizeof e);
     o += snprintf(b + o, cap - o, "{\"ok\":1,\"auth\":\"%s\",\"fw\":\"%s\",\"ip\":\"%s\",\"id\":\"%s\",\"uptime\":%ld,\"mem_free_kb\":%lu,\"p\":{",
-                  auth_mode() == 1 ? "pass" : "none", e, ip, mqtt_device_id(), si.uptime, (unsigned long)(si.freeram / 1024));
+                  auth_mode() == 1 ? "pass" : "none", e, ip, mqtt_device_id(), si.uptime, web_mem_avail_kb(&si));
     for (size_t i = 0; i < sizeof params / sizeof *params; i++) {
         control_api_get(params[i], v, sizeof v); json_esc(v, e, sizeof e);
         o += snprintf(b + o, cap - o, "%s\"%s\":\"%s\"", i ? "," : "", params[i], e);
