@@ -293,11 +293,12 @@ static void state_json(int fd)
         "motion.enabled","motion.sensitivity","motion.hold_sec","motion.state",
         "ntp.server","ntp.tz","ntp.synced" };
     size_t cap = 8192; char *b = malloc(cap); if (!b) { jerr(fd, 500, "mem"); return; }
-    size_t o = 0; char v[96], e[200];
+    size_t o = 0; char v[96], e[200], ip[20];
     struct sysinfo si; sysinfo(&si);
+    net_ip_copy(ip, sizeof ip);
     json_esc(build_version_string(), e, sizeof e);
     o += snprintf(b + o, cap - o, "{\"ok\":1,\"auth\":\"%s\",\"fw\":\"%s\",\"ip\":\"%s\",\"id\":\"%s\",\"uptime\":%ld,\"mem_free_kb\":%lu,\"p\":{",
-                  auth_mode() == 1 ? "pass" : "none", e, net_ip_string(), mqtt_device_id(), si.uptime, (unsigned long)(si.freeram / 1024));
+                  auth_mode() == 1 ? "pass" : "none", e, ip, mqtt_device_id(), si.uptime, (unsigned long)(si.freeram / 1024));
     for (size_t i = 0; i < sizeof params / sizeof *params; i++) {
         control_api_get(params[i], v, sizeof v); json_esc(v, e, sizeof e);
         o += snprintf(b + o, cap - o, "%s\"%s\":\"%s\"", i ? "," : "", params[i], e);

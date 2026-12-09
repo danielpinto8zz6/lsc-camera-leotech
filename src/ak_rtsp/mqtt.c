@@ -42,6 +42,7 @@ const char *build_version_string(void);
 
 static mqtt_cfg_t      g_cfg;
 static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_ip_lock  = PTHREAD_MUTEX_INITIALIZER;
 static volatile int    g_reconnect = 0, g_rediscover = 0, g_connected = 0;
 static char            g_err[96] = "inactive";
 static char            g_id[16] = "000000000000";
@@ -80,8 +81,9 @@ static void detect_id(void)
 
 const char *mqtt_device_id(void) { return g_id; }
 
-const char *net_ip_string(void)
+void net_ip_copy(char *out, size_t cap)
 {
+    char found[INET_ADDRSTRLEN] = "";
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s >= 0) {
         DIR *d = opendir("/sys/class/net");
@@ -91,13 +93,22 @@ const char *net_ip_string(void)
             struct ifreq ifr; memset(&ifr, 0, sizeof ifr);
             snprintf(ifr.ifr_name, IFNAMSIZ, "%s", e->d_name);
             if (ioctl(s, SIOCGIFADDR, &ifr) == 0) {
-                snprintf(g_ip, sizeof g_ip, "%s", inet_ntoa(((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr));
-                break;
+                struct in_addr *ia = &((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr;
+                if (inet_ntop(AF_INET, ia, found, sizeof found)) break;
             }
         }
         if (d) closedir(d);
         close(s);
     }
+    pthread_mutex_lock(&g_ip_lock);
+    if (found[0]) snprintf(g_ip, sizeof g_ip, "%s", found);
+    if (out && cap) snprintf(out, cap, "%s", g_ip);
+    pthread_mutex_unlock(&g_ip_lock);
+}
+
+const char *net_ip_string(void)
+{
+    net_ip_copy(NULL, 0);
     return g_ip;
 }
 
@@ -330,12 +341,14 @@ static void disc(const char *comp, const char *obj, const char *extra)
     mqtt_cfg_t c; mqtt_get_cfg(&c);
     char topic[128], *p = malloc(1400);
     if (!p) return;
+    char ip[20];
+    net_ip_copy(ip, sizeof ip);
     snprintf(topic, sizeof topic, "homeassistant/%s/lsc_%s/%s/config", comp, g_id, obj);
     snprintf(p, 1400,
         "{\"uniq_id\":\"lsc_%s_%s\",\"obj_id\":\"lsc_%s_%s\",\"avty_t\":\"%s/status\",%s,"
         "\"dev\":{\"ids\":[\"lsc_%s\"],\"name\":\"%s\",\"mf\":\"LSC\","
         "\"mdl\":\"LSC Smart Connect 3215672 (ak_rtsp)\",\"sw\":\"%s\",\"cu\":\"http://%s/\"}}",
-        g_id, obj, g_id, obj, g_base, extra, g_id, c.name, build_version_string(), g_ip);
+        g_id, obj, g_id, obj, g_base, extra, g_id, c.name, build_version_string(), ip);
     mq_publish(topic, p, 1);
     free(p);
 }
@@ -420,9 +433,10 @@ static void publish_discovery(void)
     for (int i = 0; i < n; i++) snprintf(g_pub_sounds[i], 44, "%s", names[i]);
     g_pub_count = n;
 
-    char t[64];
+    char t[64], ip[20];
+    net_ip_copy(ip, sizeof ip);
     snprintf(t, sizeof t, "%s/fw", g_base); mq_publish(t, build_version_string(), 1);
-    snprintf(t, sizeof t, "%s/ip", g_base); mq_publish(t, net_ip_string(), 1);
+    snprintf(t, sizeof t, "%s/ip", g_base); mq_publish(t, ip, 1);
 
     /* Clear any previously retained Czech discovery entities */
     static const char *old_disc[][2] = {

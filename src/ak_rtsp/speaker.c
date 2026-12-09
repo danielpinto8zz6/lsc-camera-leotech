@@ -154,7 +154,7 @@ int speaker_play_sys(const char *name)
 }
 
 /* LEO build24: speak the camera's IP address, English then Czech */
-const char *net_ip_string(void);
+void net_ip_copy(char *out, size_t cap);
 static void spk_gap(int ms)
 {
     static const int16_t z[400] = { 0 };
@@ -174,9 +174,10 @@ static void say_ip_lang(const char *ip, const char *lang)
 }
 void speaker_say_ip(int interrupt)
 {
-    const char *ip = net_ip_string();
+    char ip[20];
+    net_ip_copy(ip, sizeof ip);
     if (interrupt) speaker_stop();
-    if (!ip || !ip[0] || ip[0] == '?' || !strncmp(ip, "0.", 2)) { speaker_play_sys("ip_none"); return; }
+    if (!ip[0] || ip[0] == '?' || !strncmp(ip, "0.", 2)) { speaker_play_sys("ip_none"); return; }
     printf("[speaker] saying IP %s\n", ip);
     say_ip_lang(ip, "en"); spk_gap(450); say_ip_lang(ip, "cz");
 }
@@ -191,8 +192,9 @@ const char *build_version_string(void);
 #define LEO_FW_SEEN "/etc/config/leo_fw_seen"
 static int net_ok(void)
 {
-    const char *ip = net_ip_string();
-    return ip && ip[0] && ip[0] != '?' && strncmp(ip, "0.", 2);
+    char ip[20];
+    net_ip_copy(ip, sizeof ip);
+    return ip[0] && ip[0] != '?' && strncmp(ip, "0.", 2);
 }
 static void *boot_announce(void *arg)
 {

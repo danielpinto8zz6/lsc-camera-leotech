@@ -22,3 +22,4 @@ void mqtt_status(char *out, size_t cap);    /* human readable */
 int  mqtt_connected(void);
 const char *mqtt_device_id(void);
 const char *net_ip_string(void);
+void        net_ip_copy(char *out, size_t cap);

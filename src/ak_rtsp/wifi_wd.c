@@ -64,9 +64,10 @@ static int read_default_gw(char *gw_out, size_t cap)
                 if (strcmp(iface, WIFI_IFACE) == 0 && dest == 0 && gw != 0) {
                     struct in_addr a;
                     a.s_addr = (in_addr_t)gw;
-                    snprintf(gw_out, cap, "%s", inet_ntoa(a));
-                    found = 0;
-                    break;
+                    if (inet_ntop(AF_INET, &a, gw_out, (socklen_t)cap)) {
+                        found = 0;
+                        break;
+                    }
                 }
             }
         }
