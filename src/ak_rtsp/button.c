@@ -26,6 +26,7 @@ struct kev { uint32_t sec, usec; uint16_t type, code; int32_t value; };
 #include "mqtt.h"
 #include "control.h"
 #include "speaker.h"
+#include "recorder.h"
 #include "qr.h"
 
 static long long now_ms(void) { return leo_mono_ms(); }
@@ -66,6 +67,7 @@ static void *button_loop(void *arg)
                     if (held >= 15000) {
                         printf("[button] FACTORY: settings, MQTT, web password reset (Wi-Fi kept)\n");
                         unlink(CONTROL_CONFIG_FILE); unlink(MQTT_CONFIG_FILE); web_reset_password();
+                        recorder_stop(); recorder_sd_unmount();
                         sync(); speaker_stop(); speaker_play_sys("factory"); sleep(4); reboot(RB_AUTOBOOT);
                     } else if (held >= 5000) {
                         web_reset_password(); speaker_stop(); speaker_play_sys("pass_reset");

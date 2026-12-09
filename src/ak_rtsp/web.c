@@ -609,7 +609,9 @@ static void handle(req_t *r)
     } else if (!strcmp(api, "restart") || !strcmp(api, "defaults")) {
         if (!strcmp(api, "defaults")) { unlink(CONTROL_CONFIG_FILE); sync(); }
         jok(r->fd); free(body); close(r->fd);
-        printf("[web] %s -> reboot\n", api); sync(); sleep(1); reboot(RB_AUTOBOOT);
+        printf("[web] %s -> reboot\n", api);
+        recorder_stop(); recorder_sd_unmount();
+        sync(); sleep(1); reboot(RB_AUTOBOOT);
         return;
     } else {
         jerr(r->fd, 404, "unknown API");

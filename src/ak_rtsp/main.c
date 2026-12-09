@@ -42,9 +42,11 @@
  *   ffplay -f rawvideo -video_size 640x360 -pixel_format nv12 /mnt/grab_0001.yuv
  * ------------------------------------------------------------------------- */
 static volatile sig_atomic_t g_grab_request = 0;
+static volatile sig_atomic_t g_quit_request = 0;
 static int                   g_grab_counter = 0;
 
 static void sigusr1_handler(int sig) { (void)sig; g_grab_request = 1; }
+static void sigterm_handler(int sig) { (void)sig; g_quit_request = 1; }
 
 /* -------------------------------------------------------------------------
  * Global state definitions (declared extern in ak_rtsp.h)
@@ -216,6 +218,8 @@ int main(int argc, char **argv)
 
     print_build_info();
     signal(SIGUSR1, sigusr1_handler);
+    signal(SIGTERM, sigterm_handler);
+    signal(SIGINT,  sigterm_handler);
 
     venc_reset_stale_channel();
 
@@ -326,7 +330,7 @@ int main(int argc, char **argv)
 
     printf("[ak_rtsp] Listening on port %d...\n", RTSP_SERVER_PORT);
 
-    for (;;) {
+    while (!g_quit_request) {
         struct pollfd pfd;
         pfd.fd     = server_fd;
         pfd.events = POLLIN;
@@ -352,11 +356,28 @@ int main(int argc, char **argv)
         struct sockaddr_storage client_addr;
         socklen_t addr_len = sizeof(client_addr);
         int client_fd = accept(server_fd, (struct sockaddr *)&client_addr, &addr_len);
-        if (client_fd < 0) { perror("accept"); continue; }
+        if (client_fd < 0) {
+            if (errno != EINTR) perror("accept");
+            continue;
+        }
         handle_client(client_fd, &client_addr, addr_len);
     }
 
+    printf("[ak_rtsp] shutting down cleanly...\n");
     close(server_fd);
+    recorder_stop();
+    recorder_sd_unmount();
+    motion_stop();
+    ntp_stop();
+    night_stop();
+#ifdef AEC_CUSTOM
+    aec_custom_stop();
+#else
+    ae_stop();
+#endif
+    control_stop();
+    close_devices();
+    return 0;
 
 err:
     recorder_stop();

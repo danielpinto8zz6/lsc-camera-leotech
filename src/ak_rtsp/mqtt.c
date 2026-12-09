@@ -32,13 +32,14 @@
 #include "mqtt.h"
 #include "control.h"
 #include "speaker.h"
+#include "recorder.h"
 
 const char *build_version_string(void);
 
 static mqtt_cfg_t      g_cfg;
 static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile int    g_reconnect = 0, g_rediscover = 0, g_connected = 0;
-static char            g_err[96] = "neaktivní";
+static char            g_err[96] = "inactive";
 static char            g_id[16] = "000000000000";
 static char            g_ip[20] = "?";
 static int             g_sock = -1;
@@ -425,7 +426,9 @@ static void handle_cmd(const char *topic, const char *payload)
     if (!strcmp(k, "stop"))    { speaker_stop(); return; }
     if (!strcmp(k, "restart")) {
         char w[64]; snprintf(w, sizeof w, "%s/status", g_base); mq_publish(w, "offline", 1);
-        printf("[mqtt] restart requested\n"); sync(); sleep(1); reboot(RB_AUTOBOOT); return;
+        printf("[mqtt] restart requested\n");
+        recorder_stop(); recorder_sd_unmount();
+        sync(); sleep(1); reboot(RB_AUTOBOOT); return;
     }
 
     char key[24]; const char *sl = strchr(k, '/');
