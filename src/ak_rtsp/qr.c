@@ -10,6 +10,7 @@
  * previous configuration is restored.  The password is never logged.
  */
 #include <stdio.h>
+#include "leo_time.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -95,7 +96,15 @@ static void wpa_psk(const char *pass, const uint8_t *ssid, size_t sl, uint8_t ou
 }
 
 /* ---------------- WIFI: payload ---------------- */
-typedef struct { char ssid[33]; size_t ssid_len; char pass[64]; char type[8]; int hidden; } wifi_t;
+typedef struct { char ssid[33]; size_t ssid_len; char pass[65]; char type[8]; int hidden; } wifi_t;
+
+static int is_hex64(const char *s, size_t len)
+{
+    if (len != 64) return 0;
+    for (size_t i = 0; i < 64; i++)
+        if (!isxdigit((unsigned char)s[i])) return 0;
+    return 1;
+}
 
 /* reads value up to unescaped ';' */
 static size_t take(const char *p, char *out, size_t cap, size_t *consumed)
@@ -121,7 +130,7 @@ static int parse_wifi(const char *s, wifi_t *w)
         p += 2; size_t used; char tmp[96];
         size_t l = take(p, tmp, sizeof tmp, &used);
         if (key == 'S') { if (l > 32) return -2; memcpy(w->ssid, tmp, l); w->ssid[l] = 0; w->ssid_len = l; }
-        else if (key == 'P') { if (l > 63) return -3; snprintf(w->pass, sizeof w->pass, "%s", tmp); }
+        else if (key == 'P') { if (l > 64 || (l == 64 && !is_hex64(tmp, l))) return -3; snprintf(w->pass, sizeof w->pass, "%s", tmp); }
         else if (key == 'T') snprintf(w->type, sizeof w->type, "%s", tmp);
         else if (key == 'H') w->hidden = !strcasecmp(tmp, "true");
         p += used;
@@ -140,6 +149,7 @@ static int write_conf(const wifi_t *w)
 {
     FILE *in = fopen(WPA_CONF, "r"), *out = fopen("/tmp/wpa_new.conf", "w");
     if (!out) { if (in) fclose(in); return -1; }
+    fchmod(fileno(out), 0600);
     int had_ctrl = 0, depth = 0; char line[256];
     if (in) {   /* keep global lines (ctrl_interface, update_config, country...) */
         while (fgets(line, sizeof line, in)) {
@@ -175,7 +185,7 @@ static int apply_wifi(const wifi_t *w)
     fputs("#!/bin/sh\n"
           "R=/tmp/wifi_result; rm -f $R\n"
           "cp " WPA_CONF " /tmp/wpa_old.conf 2>/dev/null\n"
-          "cp /tmp/wpa_new.conf " WPA_CONF ".tmp && mv " WPA_CONF ".tmp " WPA_CONF " && sync\n"
+          "cp /tmp/wpa_new.conf " WPA_CONF ".tmp && chmod 600 " WPA_CONF ".tmp && mv " WPA_CONF ".tmp " WPA_CONF " && sync\n"
           "killall udhcpc 2>/dev/null; killall wpa_supplicant 2>/dev/null; sleep 2\n"
           "wpa_supplicant -Dnl80211 -i wlan0 -c " WPA_CONF " -B\n"
           "if udhcpc -i wlan0 -x hostname:IPCamera -n -q -t 12 -T 3 >/tmp/wifi_dhcp.log 2>&1; then\n"
@@ -212,12 +222,12 @@ static void *qr_thread(void *arg)
     int main_ok = g_vi_bufs[0] && g_vi_buf_sizes[0] >= (uint32_t)(MAIN_W * MAIN_H);
     printf("[qr] buffers: sub=%p (%u B) main=%p (%u B) -> main crop %s\n", g_vi_sub_bufs[0], g_vi_sub_buf_sizes[0],
            g_vi_bufs[0], g_vi_buf_sizes[0], main_ok ? "used" : "NOT used");
-    time_t end = time(NULL) + timeout;
+    long long end_ms = leo_mono_ms() + (long long)timeout * 1000LL;
     char last_bad[64] = "";
     int frame = 0, done = 0;
     snprintf(g_qr_status, sizeof g_qr_status, "scanning");
     printf("[qr] scanning for Wi-Fi QR code (%d s)\n", timeout);
-    while (!done && !g_qr_cancel && time(NULL) < end) {
+    while (!done && !g_qr_cancel && leo_mono_ms() < end_ms) {
         control_api_set("led.state", (frame & 1) ? "on" : "off", 0);   /* blink while scanning */
         int use_main = (frame++ % 2) == 1 && main_ok;
         struct quirc *q = use_main ? qm : qs;
@@ -244,20 +254,20 @@ static void *qr_thread(void *arg)
                 if (strcmp(head, last_bad)) {
                     snprintf(last_bad, sizeof last_bad, "%s", head);
                     printf("[qr] QR without usable Wi-Fi (err %d, %d bytes)\n", pr, data.payload_len);
-                    snprintf(g_qr_status, sizeof g_qr_status, "QR bez Wi-Fi (chyba %d)", pr);
+                    snprintf(g_qr_status, sizeof g_qr_status, "QR without Wi-Fi (err %d)", pr);
                     if (!strncmp(head, "LEOTEST", 7)) { snprintf(g_qr_status, sizeof g_qr_status, "test OK: %.40s", head); speaker_stop(); speaker_play_sys("beep"); done = 1; }
                     else { speaker_stop(); speaker_play_sys("qr_bad"); }
                 }
                 continue;
             }
             printf("[qr] Wi-Fi QR read: SSID \"%s\" (%s%s) - applying\n", wf.ssid, wf.type[0] ? wf.type : "open", wf.hidden ? ", hidden" : "");
-            snprintf(g_qr_status, sizeof g_qr_status, "připojuji k %s", wf.ssid);
+            snprintf(g_qr_status, sizeof g_qr_status, "connecting to %s", wf.ssid);
             control_api_set("led.state", "on", 0);
             speaker_stop(); speaker_play_sys("qr_read"); sleep(4);
             int ok = apply_wifi(&wf) == 0;
             memset(&wf.pass, 0, sizeof wf.pass);
             printf("[qr] Wi-Fi %s\n", ok ? "connected" : "FAILED - previous network restored");
-            snprintf(g_qr_status, sizeof g_qr_status, ok ? "připojeno k %s" : "nezdařilo se (%s), původní síť obnovena", wf.ssid);
+            snprintf(g_qr_status, sizeof g_qr_status, ok ? "connected to %s" : "failed (%s), previous network restored", wf.ssid);
             speaker_stop(); speaker_play_sys(ok ? "wifi_ok" : "wifi_fail");
             if (ok) { sleep(3); speaker_say_ip(0); }   /* LEO build24: announce the new IP */
             done = 1;
@@ -265,7 +275,7 @@ static void *qr_thread(void *arg)
         usleep(150000);
     }
     if (!done) {
-        snprintf(g_qr_status, sizeof g_qr_status, g_qr_cancel ? "zrušeno" : "čas vypršel");
+        snprintf(g_qr_status, sizeof g_qr_status, g_qr_cancel ? "cancelled" : "timed out");
         printf("[qr] %s\n", g_qr_cancel ? "cancelled" : "timeout");
         if (!g_qr_cancel) { speaker_stop(); speaker_play_sys("qr_timeout"); }
     }
