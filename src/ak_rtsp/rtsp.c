@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -21,15 +22,31 @@
 #include "ak_rtsp.h"
 #include "ak_ioctls.h"
 #include "audio.h"
+#include "md5.h"
 #include "recorder.h"
 #include "rtsp.h"
 
 /* -------------------------------------------------------------------------
- * Optional RTSP Basic authentication
+ * Optional RTSP authentication (RFC 2617 Digest MD5 + Basic fallback)
  * ------------------------------------------------------------------------- */
+#define RTSP_AUTH_REALM "ak_rtsp"
+
 static pthread_mutex_t g_auth_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_rtsp_user[48] = "";
 static char g_rtsp_pass[48] = "";
+
+int rtsp_auth_valid_token(const char *s)
+{
+    if (!s || !s[0]) return 0;
+    size_t len = strlen(s);
+    if (len >= 48) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7f || c == ':' || c == '"' || c == '\\')
+            return 0;
+    }
+    return 1;
+}
 
 void rtsp_set_auth(const char *user, const char *pass)
 {
@@ -47,6 +64,110 @@ void rtsp_get_auth(char *user, size_t ucap, char *pass, size_t pcap)
     pthread_mutex_unlock(&g_auth_lock);
 }
 
+static void md5_hex(const char *s, char out[33])
+{
+    md5_ctx c;
+    uint8_t d[16];
+    md5_init(&c);
+    md5_update(&c, s, strlen(s));
+    md5_final(&c, d);
+    for (int i = 0; i < 16; i++)
+        sprintf(out + i * 2, "%02x", d[i]);
+}
+
+static void gen_nonce_hex(char out[33])
+{
+    uint8_t b[16];
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0 || read(fd, b, sizeof(b)) != (ssize_t)sizeof(b)) {
+        for (size_t i = 0; i < sizeof(b); i++) b[i] = (uint8_t)rand();
+    }
+    if (fd >= 0) close(fd);
+    for (size_t i = 0; i < sizeof(b); i++)
+        sprintf(out + i * 2, "%02x", b[i]);
+}
+
+static int ct_str_eq(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return 0;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++)
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+static int ct_str_eq_ci(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return 0;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        diff |= (unsigned char)(ca ^ cb);
+    }
+    return diff == 0;
+}
+
+static bool find_header_ci(const SmolRTSP_HeaderMap *map, const char *key,
+                           CharSlice99 *out)
+{
+    size_t klen = strlen(key);
+    for (size_t i = 0; i < map->len; i++) {
+        if (map->headers[i].key.len == klen &&
+            strncasecmp(map->headers[i].key.ptr, key, klen) == 0) {
+            if (out) *out = map->headers[i].value;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Extract key="val" or key=val from a Digest Authorization parameter list. */
+static int digest_param(const char *src, const char *key, char *out, size_t cap)
+{
+    size_t klen = strlen(key);
+    const char *p = src;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        const char *kstart = p;
+        while (*p && *p != '=' && *p != ',' && *p != ' ' && *p != '\t') p++;
+        size_t len = (size_t)(p - kstart);
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '=') {
+            while (*p && *p != ',') p++;
+            continue;
+        }
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+        const char *vstart;
+        size_t vlen = 0;
+        if (*p == '"') {
+            p++;
+            vstart = p;
+            while (*p && *p != '"') p++;
+            vlen = (size_t)(p - vstart);
+            if (*p == '"') p++;
+        } else {
+            vstart = p;
+            while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+            vlen = (size_t)(p - vstart);
+        }
+        if (len == klen && strncasecmp(kstart, key, klen) == 0) {
+            if (vlen >= cap) vlen = cap - 1;
+            memcpy(out, vstart, vlen);
+            out[vlen] = '\0';
+            return 0;
+        }
+    }
+    out[0] = '\0';
+    return -1;
+}
+
 static size_t b64_encode(const uint8_t *in, size_t len, char *out, size_t cap)
 {
     static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -62,6 +183,53 @@ static size_t b64_encode(const uint8_t *in, size_t len, char *out, size_t cap)
     }
     out[o] = '\0';
     return o;
+}
+
+static int check_rtsp_auth(const char *auth_str, const char *method,
+                           const char *user, const char *pass, const char *nonce)
+{
+    if (!auth_str) return 0;
+    if (strncasecmp(auth_str, "Digest ", 7) == 0) {
+        const char *params = auth_str + 7;
+        char d_user[64], d_realm[64], d_nonce[64], d_uri[256], d_resp[64];
+        char d_qop[32], d_nc[32], d_cnonce[64];
+        if (digest_param(params, "username", d_user, sizeof(d_user)) != 0 ||
+            digest_param(params, "realm",    d_realm, sizeof(d_realm)) != 0 ||
+            digest_param(params, "nonce",    d_nonce, sizeof(d_nonce)) != 0 ||
+            digest_param(params, "uri",      d_uri, sizeof(d_uri)) != 0 ||
+            digest_param(params, "response", d_resp, sizeof(d_resp)) != 0)
+            return 0;
+        if (!ct_str_eq(d_user, user) ||
+            strcmp(d_realm, RTSP_AUTH_REALM) != 0 ||
+            !ct_str_eq(d_nonce, nonce))
+            return 0;
+
+        char a1[192], ha1[33], a2[320], ha2[33], buf[320], expected[33];
+        snprintf(a1, sizeof(a1), "%s:%s:%s", user, RTSP_AUTH_REALM, pass);
+        md5_hex(a1, ha1);
+        snprintf(a2, sizeof(a2), "%s:%s", method, d_uri);
+        md5_hex(a2, ha2);
+
+        if (digest_param(params, "qop", d_qop, sizeof(d_qop)) == 0 && d_qop[0]) {
+            if (digest_param(params, "nc", d_nc, sizeof(d_nc)) != 0 ||
+                digest_param(params, "cnonce", d_cnonce, sizeof(d_cnonce)) != 0)
+                return 0;
+            snprintf(buf, sizeof(buf), "%s:%s:%s:%s:%s:%s",
+                     ha1, nonce, d_nc, d_cnonce, d_qop, ha2);
+        } else {
+            snprintf(buf, sizeof(buf), "%s:%s:%s", ha1, nonce, ha2);
+        }
+        md5_hex(buf, expected);
+        return ct_str_eq_ci(d_resp, expected);
+    }
+
+    if (strncasecmp(auth_str, "Basic ", 6) == 0) {
+        char creds[100], b64[160];
+        int cl = snprintf(creds, sizeof(creds), "%s:%s", user, pass);
+        b64_encode((const uint8_t *)creds, (size_t)cl, b64, sizeof(b64));
+        return ct_str_eq(auth_str + 6, b64);
+    }
+    return 0;
 }
 
 /* -------------------------------------------------------------------------
@@ -98,6 +266,9 @@ typedef struct {
     /* time(NULL) value of the next scheduled RTCP Sender Report — see
      * send_rtcp_reports() below. 0 means "not yet scheduled". */
     time_t next_rtcp_sr_sec;
+
+    /* Per-connection Digest authentication nonce. */
+    char auth_nonce[33];
 } Client;
 
 declImpl(SmolRTSP_Controller, Client);
@@ -321,17 +492,15 @@ static SmolRTSP_ControlFlow Client_before(VSelf, SmolRTSP_Context *ctx,
     char user[48], pass[48];
     rtsp_get_auth(user, sizeof(user), pass, sizeof(pass));
     if (user[0] && pass[0] && strcmp(method, "OPTIONS") != 0) {
-        char creds[100], b64[160], expected[176];
-        int cl = snprintf(creds, sizeof(creds), "%s:%s", user, pass);
-        b64_encode((const uint8_t *)creds, (size_t)cl, b64, sizeof(b64));
-        snprintf(expected, sizeof(expected), "Basic %s", b64);
-
         CharSlice99 auth_hdr;
-        bool ok = SmolRTSP_HeaderMap_find(
-            &req->header_map, CharSlice99_from_str("Authorization"), &auth_hdr);
-        if (!ok || strcmp(CharSlice99_alloca_c_str(auth_hdr), expected) != 0) {
+        bool found = find_header_ci(&req->header_map, "Authorization", &auth_hdr);
+        const char *auth_str = found ? CharSlice99_alloca_c_str(auth_hdr) : NULL;
+        if (!check_rtsp_auth(auth_str, method, user, pass, self->auth_nonce)) {
             smolrtsp_header(ctx, CharSlice99_from_str("WWW-Authenticate"),
-                            "Basic realm=\"ak_rtsp\"");
+                            "Digest realm=\"" RTSP_AUTH_REALM "\", nonce=\"%s\", algorithm=MD5",
+                            self->auth_nonce);
+            smolrtsp_header(ctx, CharSlice99_from_str("WWW-Authenticate"),
+                            "Basic realm=\"" RTSP_AUTH_REALM "\"");
             smolrtsp_respond(ctx, SMOLRTSP_STATUS_UNAUTHORIZED, "Unauthorized");
             return SmolRTSP_ControlFlow_Break;
         }
@@ -649,6 +818,7 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
     client.rtcp_udp_fd = -1;
     client.audio_rtp_udp_fd = -1;
     client.audio_rtcp_udp_fd = -1;
+    gen_nonce_hex(client.auth_nonce);
 
     SmolRTSP_Controller controller = DYN(Client, SmolRTSP_Controller, &client);
     SmolRTSP_Writer writer = smolrtsp_fd_writer(&client_fd);

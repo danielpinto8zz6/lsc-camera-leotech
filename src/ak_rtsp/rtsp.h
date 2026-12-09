@@ -11,5 +11,6 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
  * wrap and the next client starts near an I-frame. */
 void drain_venc_ring(void);
 
+int  rtsp_auth_valid_token(const char *s);
 void rtsp_set_auth(const char *user, const char *pass);
 void rtsp_get_auth(char *user, size_t ucap, char *pass, size_t pcap);

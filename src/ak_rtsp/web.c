@@ -586,6 +586,8 @@ static void handle(req_t *r)
             jok(r->fd);
         } else if (!u[0] || !pw[0]) {
             jerr(r->fd, 400, "username and password required");
+        } else if (!rtsp_auth_valid_token(u) || !rtsp_auth_valid_token(pw)) {
+            jerr(r->fd, 400, "username/password cannot contain spaces, quotes, or ':'");
         } else {
             control_api_set("rtsp.user", u, 0);
             control_api_set("rtsp.pass", pw, 1);

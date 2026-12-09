@@ -503,10 +503,18 @@ static void do_set(int fd, const char *param, const char *value)
         motion_set_hold_sec(v);
         reply(fd, "OK motion.hold_sec=%d", motion_get_hold_sec());
     } else if (!strcmp(param, "rtsp.user")) {
+        if (strcmp(value, "-") != 0 && !rtsp_auth_valid_token(value)) {
+            reply(fd, "ERR rtsp.user invalid characters (no spaces, quotes, or ':')");
+            return;
+        }
         char rp[48]; rtsp_get_auth(NULL, 0, rp, sizeof(rp));
         rtsp_set_auth(!strcmp(value, "-") ? "" : value, rp);
         reply(fd, "OK rtsp.user=%s", !strcmp(value, "-") ? "" : value);
     } else if (!strcmp(param, "rtsp.pass")) {
+        if (strcmp(value, "-") != 0 && !rtsp_auth_valid_token(value)) {
+            reply(fd, "ERR rtsp.pass invalid characters (no spaces, quotes, or ':')");
+            return;
+        }
         char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
         rtsp_set_auth(ru, !strcmp(value, "-") ? "" : value);
         reply(fd, "OK rtsp.pass=***");
