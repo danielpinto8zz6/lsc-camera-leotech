@@ -21,7 +21,19 @@
 static int16_t         g_ring[SPK_RING_SAMPLES];
 static size_t          g_head = 0, g_count = 0;          /* read pos, samples queued */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_space = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_space;
+static int             g_space_inited = 0;
+
+static void space_cond_init(void)
+{
+    if (g_space_inited) return;
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_space, &a);
+    pthread_condattr_destroy(&a);
+    g_space_inited = 1;
+}
 static volatile int    g_volume = 70;                     /* percent */
 static volatile int    g_amp_on = 0;
 static long long       g_last_audio_ms = 0;
@@ -52,12 +64,13 @@ static size_t speaker_enqueue(const int16_t *s, size_t n, int block, unsigned ge
 {
     size_t done = 0;
     pthread_mutex_lock(&g_lock);
+    space_cond_init();
     while (done < n) {
         if (gen != g_generation) break;
         size_t space = SPK_RING_SAMPLES - g_count;
         if (space == 0) {
             if (!block) break;
-            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); ts.tv_sec += 1;
             pthread_cond_timedwait(&g_space, &g_lock, &ts);
             continue;
         }
@@ -84,7 +97,7 @@ void speaker_fill(int16_t *out, size_t n)
         g_head = (g_head + chunk) % SPK_RING_SAMPLES;
         g_count -= chunk; got += chunk;
     }
-    if (got) pthread_cond_broadcast(&g_space);
+    if (got && g_space_inited) pthread_cond_broadcast(&g_space);
     pthread_mutex_unlock(&g_lock);
 
     if (got < n) memset(out + got, 0, (n - got) * sizeof(int16_t));
@@ -107,7 +120,7 @@ void speaker_stop(void)
     pthread_mutex_lock(&g_lock);
     g_generation++;
     g_head = 0; g_count = 0;
-    pthread_cond_broadcast(&g_space);
+    if (g_space_inited) pthread_cond_broadcast(&g_space);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -243,26 +256,89 @@ int speaker_list(char *out, size_t cap)
 }
 
 /* ---- network stream: TCP 8093 ---- */
+static ssize_t recv_exact(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t r = recv(fd, p + got, len - got, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return (got > 0) ? (ssize_t)got : r;
+        got += (size_t)r;
+    }
+    return (ssize_t)got;
+}
+
 static void handle_stream(int fd)
 {
     unsigned gen = g_generation;
-    unsigned char hdr[44];
-    ssize_t h = recv(fd, hdr, sizeof hdr, MSG_WAITALL);
+    uint8_t carry_byte = 0;
+    int     have_carry = 0;
+
+    uint8_t hdr[12];
+    ssize_t h = recv_exact(fd, hdr, sizeof hdr);
     if (h <= 0) return;
-    int16_t carry[2048];
-    if (h >= 12 && !memcmp(hdr, "RIFF", 4) && !memcmp(hdr + 8, "WAVE", 4)) {
-        /* standard 44-byte header assumed (ffmpeg/sox output); check format */
-        unsigned ch = hdr[22] | hdr[23] << 8, rate = hdr[24] | hdr[25] << 8 | hdr[26] << 16, bits = hdr[34] | hdr[35] << 8;
-        if (ch != 1 || rate != 8000 || bits != 16)
-            printf("[speaker] WARN wav %u ch %u Hz %u bit - expected mono 8000 Hz 16 bit\n", ch, rate, bits);
+
+    if (h == 12 && !memcmp(hdr, "RIFF", 4) && !memcmp(hdr + 8, "WAVE", 4)) {
+        /* Scan RIFF subchunks until "data" so LIST/INFO/JUNK chunks aren't played as noise */
+        for (int chunks = 0; chunks < 32; chunks++) {
+            uint8_t chdr[8];
+            if (recv_exact(fd, chdr, 8) != 8) return;
+            uint32_t clen = (uint32_t)chdr[4] | ((uint32_t)chdr[5] << 8) |
+                            ((uint32_t)chdr[6] << 16) | ((uint32_t)chdr[7] << 24);
+            if (!memcmp(chdr, "data", 4)) break;
+            if (!memcmp(chdr, "fmt ", 4) && clen >= 16 && clen <= 128) {
+                uint8_t fmt[128];
+                if (recv_exact(fd, fmt, clen) != (ssize_t)clen) return;
+                unsigned ch   = (unsigned)fmt[2] | ((unsigned)fmt[3] << 8);
+                unsigned rate = (unsigned)fmt[4] | ((unsigned)fmt[5] << 8) |
+                                ((unsigned)fmt[6] << 16) | ((unsigned)fmt[7] << 24);
+                unsigned bits = (unsigned)fmt[14] | ((unsigned)fmt[15] << 8);
+                if (ch != 1 || rate != 8000 || bits != 16)
+                    printf("[speaker] WARN wav %u ch %u Hz %u bit - expected mono 8000 Hz 16 bit\n", ch, rate, bits);
+            } else {
+                uint32_t skip = clen + (clen & 1u);
+                if (skip > 65536) return;
+                uint8_t tmp[512];
+                while (skip > 0) {
+                    size_t want = skip > sizeof(tmp) ? sizeof(tmp) : skip;
+                    if (recv_exact(fd, tmp, want) != (ssize_t)want) return;
+                    skip -= (uint32_t)want;
+                }
+                continue;
+            }
+            if (clen & 1u) {
+                uint8_t pad;
+                if (recv_exact(fd, &pad, 1) != 1) return;
+            }
+        }
     } else {
-        speaker_enqueue((int16_t *)hdr, (size_t)h / 2, 1, gen);   /* raw: header bytes are audio */
+        /* Raw s16le stream: enqueue the initial bytes with odd-byte carry */
+        size_t ns = (size_t)h / 2;
+        if (ns > 0) speaker_enqueue((const int16_t *)hdr, ns, 1, gen);
+        if (h & 1) { carry_byte = hdr[h - 1]; have_carry = 1; }
     }
+
     printf("[speaker] stream started\n");
+    uint8_t raw[4096];
+    int16_t pcm[2048];
     for (;;) {
-        ssize_t r = recv(fd, carry, sizeof carry, 0);
+        size_t off = 0;
+        if (have_carry) { raw[0] = carry_byte; off = 1; have_carry = 0; }
+        ssize_t r = recv(fd, raw + off, sizeof(raw) - off, 0);
+        if (r < 0 && errno == EINTR) { have_carry = (int)off; continue; }
         if (r <= 0) break;
-        if (speaker_enqueue(carry, (size_t)r / 2, 1, gen) < (size_t)r / 2) break;  /* STOP */
+        size_t total = off + (size_t)r;
+        if (total & 1u) {
+            carry_byte = raw[total - 1];
+            have_carry = 1;
+            total--;
+        }
+        size_t ns = total / 2;
+        if (ns > 0) {
+            memcpy(pcm, raw, total);
+            if (speaker_enqueue(pcm, ns, 1, gen) < ns) break; /* STOP */
+        }
     }
     printf("[speaker] stream ended\n");
 }
@@ -288,6 +364,9 @@ static void *stream_loop(void *arg)
 
 int speaker_start(void)
 {
+    pthread_mutex_lock(&g_lock);
+    space_cond_init();
+    pthread_mutex_unlock(&g_lock);
     g_amp_on = 0;   /* amp = ak_pcm speak-gpios via audio_speaker_amp() */
     pthread_t t;
     if (pthread_create(&t, NULL, stream_loop, NULL) != 0) return -1;
