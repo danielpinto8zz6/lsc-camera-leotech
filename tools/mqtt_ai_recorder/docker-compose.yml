@@ -1,0 +1,34 @@
+services:
+  ak-rtsp-ai-recorder:
+    build: .
+    container_name: ak-rtsp-ai-recorder
+    restart: unless-stopped
+    environment:
+      TZ: UTC
+      MQTT_HOST: 192.168.1.10
+      MQTT_PORT: "1883"
+      MQTT_USER: ""
+      MQTT_PASS: ""
+      # Optional: match RTSP auth if configured on the camera
+      RTSP_USER: ""
+      RTSP_PASS: ""
+      # Recording settings (writes browser-playable H.264 + AAC .mp4 clips)
+      RECORD_ENABLED: "true"
+      RECORDINGS_DIR: /recordings
+      RETENTION_DAYS: "14"
+      MAX_RECORD_SEC: "300"
+      # Optional ONNX models (service runs cleanly even if one or both are absent)
+      OBJECT_MODEL: /models/yolo11n.onnx
+      OBJECT_CONF: "0.45"
+      WATCH_CLASSES: "person,car,motorcycle,bicycle,dog,cat"
+      FIRE_MODEL: /models/fire.onnx
+      FIRE_CONF: "0.40"
+      FIRE_CLASSES: "fire,smoke,flame"
+      FIRE_CONFIRM_FRAMES: "2"
+      # Optional: play a camera sound via MQTT when fire/smoke is confirmed (e.g. "alarm")
+      FIRE_ALARM_SOUND: ""
+      ONNX_THREADS: "2"
+    volumes:
+      # Point to Home Assistant's /media/camera folder so clips show up in HA Media Browser
+      - ./recordings:/recordings
+      - ./models:/models:ro
