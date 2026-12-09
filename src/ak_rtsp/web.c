@@ -200,7 +200,7 @@ static void sess_drop(const char *tok)
 /* ---------------- HTTP helpers ---------------- */
 typedef struct {
     int fd;
-    char method[8], path[96], query[256], cookie_sid[40];
+    char method[8], path[96], query[256], cookie_sid[40], range[64];
     long clen;
 } req_t;
 
@@ -593,17 +593,77 @@ static void handle(req_t *r)
         struct stat sb; int fd = open(fp, O_RDONLY);
         if (fd < 0 || fstat(fd, &sb) != 0) { if (fd >= 0) close(fd); jerr(r->fd, 404, "not found"); return; }
         const char *bn = strchr(name, '/'); const char *dl_name = bn ? bn + 1 : name;
+        uint64_t total = (uint64_t)sb.st_size;
+        uint64_t start = 0, end = total > 0 ? total - 1 : 0;
+        int partial = 0;
+
+        if (!strncmp(r->range, "bytes=", 6)) {
+            const char *spec = r->range + 6;
+            const char *dash = strchr(spec, '-');
+            if (dash && total > 0) {
+                int valid = 0;
+                if (dash == spec) {
+                    /* Suffix range: bytes=-N */
+                    uint64_t suf = strtoull(dash + 1, NULL, 10);
+                    if (suf > 0) {
+                        start = suf >= total ? 0 : total - suf;
+                        end   = total - 1;
+                        valid = 1;
+                    }
+                } else {
+                    start = strtoull(spec, NULL, 10);
+                    if (dash[1] >= '0' && dash[1] <= '9') {
+                        end = strtoull(dash + 1, NULL, 10);
+                        if (end >= total) end = total - 1;
+                    } else {
+                        end = total - 1;
+                    }
+                    valid = (start <= end && start < total);
+                }
+                if (!valid) {
+                    char rhdr[256];
+                    int rhl = snprintf(rhdr, sizeof rhdr,
+                        "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%llu\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n",
+                        (unsigned long long)total);
+                    wall(r->fd, rhdr, (size_t)rhl);
+                    close(fd);
+                    return;
+                }
+                partial = 1;
+                if (lseek(fd, (off_t)start, SEEK_SET) < 0) { close(fd); jerr(r->fd, 500, "seek failed"); return; }
+            }
+        }
+
+        uint64_t send_len = total > 0 ? (end - start + 1) : 0;
         char hdr[512];
-        int hl = snprintf(hdr, sizeof hdr,
-            "HTTP/1.1 200 OK\r\nContent-Type: video/x-msvideo\r\n"
-            "Content-Disposition: attachment; filename=\"%s\"\r\n"
-            "Content-Length: %llu\r\nConnection: close\r\n\r\n",
-            dl_name, (unsigned long long)sb.st_size);
-        wall(r->fd, hdr, hl);
+        int hl;
+        if (partial) {
+            hl = snprintf(hdr, sizeof hdr,
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-msvideo\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "Content-Range: bytes %llu-%llu/%llu\r\n"
+                "Content-Disposition: attachment; filename=\"%s\"\r\n"
+                "Content-Length: %llu\r\nConnection: close\r\n\r\n",
+                (unsigned long long)start, (unsigned long long)end, (unsigned long long)total,
+                dl_name, (unsigned long long)send_len);
+        } else {
+            hl = snprintf(hdr, sizeof hdr,
+                "HTTP/1.1 200 OK\r\nContent-Type: video/x-msvideo\r\n"
+                "Accept-Ranges: bytes\r\n"
+                "Content-Disposition: attachment; filename=\"%s\"\r\n"
+                "Content-Length: %llu\r\nConnection: close\r\n\r\n",
+                dl_name, (unsigned long long)send_len);
+        }
+        wall(r->fd, hdr, (size_t)hl);
         char *buf = malloc(16384);
-        ssize_t n;
-        while (buf && (n = read(fd, buf, 16384)) > 0) {
+        uint64_t rem = send_len;
+        while (buf && rem > 0) {
+            size_t want = rem > 16384 ? 16384 : (size_t)rem;
+            ssize_t n = read(fd, buf, want);
+            if (n <= 0) break;
             if (wall(r->fd, buf, (size_t)n)) break;
+            rem -= (uint64_t)n;
         }
         free(buf); close(fd); return;
     }
@@ -745,6 +805,12 @@ static void parse_and_handle(int fd)
         else if (!strncasecmp(h, "Cookie:", 7)) {
             char *s = strstr(h, "sid=");
             if (s) { s += 4; size_t i = 0; while (s[i] && s[i] != ';' && s[i] != '\r' && i < sizeof r.cookie_sid - 1) { r.cookie_sid[i] = s[i]; i++; } r.cookie_sid[i] = 0; }
+        } else if (!strncasecmp(h, "Range:", 6)) {
+            char *s = h + 6;
+            while (*s == ' ' || *s == '\t') s++;
+            size_t i = 0;
+            while (s[i] && s[i] != '\r' && s[i] != '\n' && i < sizeof r.range - 1) { r.range[i] = s[i]; i++; }
+            r.range[i] = 0;
         }
     }
     handle(&r);
