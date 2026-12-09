@@ -135,7 +135,8 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
   <div class="hint" id="finfo">MP3 / WAV / OGG… converted in the browser to 8 kHz mono. Max 20 s.</div>
   <div class="bt"><button class="btn" id="fsave" disabled>Save to camera</button><button class="btn sec" id="fplay" disabled>▶ Play now (don't save)</button></div></div></div>
  <div class="card"><h3>Live sound / own stream</h3>
-  <p class="hint">The camera accepts sound on TCP port 8093 (WAV or raw s16le, 8 kHz mono). A file from a PC (ffmpeg):</p>
+  <div class="row" style="padding-top:0"><span>Allow TCP audio stream (port 8093)</span><label class="sw"><input type="checkbox" data-p="speaker.stream_enabled"><span></span></label></div>
+  <p class="hint">When enabled, the camera accepts sound on TCP port 8093 (WAV or raw s16le, 8 kHz mono). A file from a PC (ffmpeg):</p>
   <code id="ffcmd"></code><p class="hint">PC microphone live (Windows, device name from: ffmpeg -list_devices true -f dshow -i dummy):</p><code id="ffmic"></code>
   <p class="hint">From Home Assistant (automation action):</p><code id="haex"></code></div>
 </div></section>

@@ -266,6 +266,7 @@ static void do_list(int fd)
     reply(fd, "image.flip=%s",            g_img_flip ? "on" : "off");
     reply(fd, "image.mirror=%s",          g_img_mirror ? "on" : "off");
     reply(fd, "audio.volume=%d",          speaker_get_volume());
+    reply(fd, "speaker.stream_enabled=%s", speaker_get_stream_enabled() ? "on" : "off");
     reply(fd, "config.saved=%s (read-only)", access(CONTROL_CONFIG_FILE, F_OK) == 0 ? "yes" : "no");
     reply(fd, "fw.version=%s (read-only)", build_version_string());
     reply(fd, "ota.status=%s (read-only)", ota_status());
@@ -334,6 +335,7 @@ static void do_get(int fd, const char *param)
     else if (!strcmp(param, "image.flip"))            reply(fd, "image.flip=%s", g_img_flip ? "on" : "off");
     else if (!strcmp(param, "image.mirror"))          reply(fd, "image.mirror=%s", g_img_mirror ? "on" : "off");
     else if (!strcmp(param, "audio.volume"))          reply(fd, "audio.volume=%d", speaker_get_volume());
+    else if (!strcmp(param, "speaker.stream_enabled")) reply(fd, "speaker.stream_enabled=%s", speaker_get_stream_enabled() ? "on" : "off");
     else if (!strcmp(param, "audio.playing"))         reply(fd, "audio.playing=%s", speaker_is_playing() ? "yes" : "no");
     else if (!strcmp(param, "fw.version"))            reply(fd, "fw.version=%s", build_version_string());
     else if (!strcmp(param, "ota.status"))            reply(fd, "ota.status=%s", ota_status());
@@ -465,6 +467,11 @@ static void do_set(int fd, const char *param, const char *value)
         if (v < 0 || v > 200) { reply(fd, "ERR audio.volume range [0,200]"); return; }
         speaker_set_volume(v);
         reply(fd, "OK audio.volume=%d", v);
+    } else if (!strcmp(param, "speaker.stream_enabled")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR speaker.stream_enabled expects on|off"); return; }
+        speaker_set_stream_enabled(on);
+        reply(fd, "OK speaker.stream_enabled=%s", on ? "on" : "off");
     } else if (!strcmp(param, "ir.led")) {
         int m = ir_led_parse(value);
         if (m < 0) { reply(fd, "ERR invalid ir.led value %s (want auto|on|off)", value); return; }
@@ -592,6 +599,7 @@ static int do_save(int fd)
     fprintf(f, "image.flip %s\n",   g_img_flip ? "on" : "off");
     fprintf(f, "image.mirror %s\n", g_img_mirror ? "on" : "off");
     fprintf(f, "audio.volume %d\n", speaker_get_volume());
+    fprintf(f, "speaker.stream_enabled %s\n", speaker_get_stream_enabled() ? "on" : "off");
     fprintf(f, "record.enabled %s\n", recorder_get_enabled() ? "on" : "off");
     fprintf(f, "record.segment_sec %d\n", recorder_get_segment_sec());
     fprintf(f, "record.loop %s\n", recorder_get_loop() ? "on" : "off");

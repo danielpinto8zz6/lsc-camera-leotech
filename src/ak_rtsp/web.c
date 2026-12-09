@@ -246,7 +246,7 @@ static char *read_body(int fd, long len, long max)
 static void state_json(int fd)
 {
     static const char *params[] = { "night.mode","night.state","ir.led","ir.state","led.state","image.flip","image.mirror",
-        "audio.volume","isp.brightness","isp.contrast","isp.saturation","isp.sharpness","ae.enabled","ae.exp_max",
+        "audio.volume","speaker.stream_enabled","isp.brightness","isp.contrast","isp.saturation","isp.sharpness","ae.enabled","ae.exp_max",
         "night.trigger_hw_exp","night.day_hw_exp","config.saved","ota.status",
         "record.enabled","record.segment_sec","record.loop","record.min_free_mb","record.on_motion",
         "record.state","record.sd_mounted","record.sd_total_mb","record.sd_free_mb","record.file","record.bytes",
@@ -545,7 +545,7 @@ static void handle(req_t *r)
 
     if (!strcmp(api, "set")) {
         char prm[48], val[64]; form_get(body, "param", prm, sizeof prm); form_get(body, "value", val, sizeof val);
-        static const char *allowed[] = { "night.mode","ir.led","led.state","image.flip","image.mirror","audio.volume",
+        static const char *allowed[] = { "night.mode","ir.led","led.state","image.flip","image.mirror","audio.volume","speaker.stream_enabled",
             "isp.brightness","isp.contrast","isp.saturation","isp.sharpness","ae.enabled","ae.exp_max",
             "record.enabled","record.segment_sec","record.loop","record.min_free_mb","record.on_motion",
             "motion.enabled","motion.sensitivity","motion.hold_sec","ntp.server","ntp.tz", NULL };

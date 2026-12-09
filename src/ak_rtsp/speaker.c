@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <poll.h>
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -35,6 +36,7 @@ static void space_cond_init(void)
     g_space_inited = 1;
 }
 static volatile int    g_volume = 70;                     /* percent */
+static volatile int    g_stream_enabled = 0;              /* port 8093 off by default */
 static volatile int    g_amp_on = 0;
 static long long       g_last_audio_ms = 0;
 static volatile unsigned g_generation = 0;               /* bumps on STOP to abort streams */
@@ -57,6 +59,8 @@ static void amp_set(int on)
 
 void speaker_set_volume(int v) { if (v < 0) v = 0; if (v > 200) v = 200; g_volume = v; }
 int  speaker_get_volume(void)  { return g_volume; }
+void speaker_set_stream_enabled(int en) { g_stream_enabled = en ? 1 : 0; }
+int  speaker_get_stream_enabled(void)   { return g_stream_enabled; }
 int  speaker_is_playing(void)  { return g_count > 0; }
 
 /* enqueue samples; block=1 waits for space (stream), block=0 drops overflow */
@@ -322,7 +326,7 @@ static void handle_stream(int fd)
     printf("[speaker] stream started\n");
     uint8_t raw[4096];
     int16_t pcm[2048];
-    for (;;) {
+    while (g_stream_enabled) {
         size_t off = 0;
         if (have_carry) { raw[0] = carry_byte; off = 1; have_carry = 0; }
         ssize_t r = recv(fd, raw + off, sizeof(raw) - off, 0);
@@ -346,17 +350,35 @@ static void handle_stream(int fd)
 static void *stream_loop(void *arg)
 {
     (void)arg;
-    int s = socket(AF_INET, SOCK_STREAM, 0); if (s < 0) return NULL;
-    int opt = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt);
-    struct sockaddr_in a; memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET; a.sin_addr.s_addr = INADDR_ANY; a.sin_port = htons(SPEAKER_STREAM_PORT);
-    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0 || listen(s, 1) < 0) { perror("[speaker] bind"); close(s); return NULL; }
-    printf("[speaker] stream server on port %d\n", SPEAKER_STREAM_PORT);
+    int s = -1;
     for (;;) {
+        if (!g_stream_enabled) {
+            if (s >= 0) {
+                close(s);
+                s = -1;
+                printf("[speaker] stream server closed (port %d)\n", SPEAKER_STREAM_PORT);
+            }
+            usleep(500000);
+            continue;
+        }
+        if (s < 0) {
+            s = socket(AF_INET, SOCK_STREAM, 0);
+            if (s < 0) { sleep(1); continue; }
+            int opt = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof opt);
+            struct sockaddr_in a; memset(&a, 0, sizeof a);
+            a.sin_family = AF_INET; a.sin_addr.s_addr = INADDR_ANY; a.sin_port = htons(SPEAKER_STREAM_PORT);
+            if (bind(s, (struct sockaddr *)&a, sizeof a) < 0 || listen(s, 1) < 0) {
+                perror("[speaker] bind"); close(s); s = -1; sleep(2); continue;
+            }
+            printf("[speaker] stream server listening on port %d\n", SPEAKER_STREAM_PORT);
+        }
+        struct pollfd pfd = { .fd = s, .events = POLLIN };
+        int pr = poll(&pfd, 1, 500);
+        if (pr <= 0) continue;
         int fd = accept(s, NULL, NULL);
-        if (fd < 0) { if (errno == EINTR) continue; sleep(1); continue; }
+        if (fd < 0) { if (errno != EINTR) usleep(200000); continue; }
         struct timeval tv = { 10, 0 }; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        handle_stream(fd);
+        if (g_stream_enabled) handle_stream(fd);
         close(fd);
     }
     return NULL;

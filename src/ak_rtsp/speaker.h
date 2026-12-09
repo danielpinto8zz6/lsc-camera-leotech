@@ -16,6 +16,8 @@ int  speaker_play(const char *name);            /* 0 ok, -1 not found */
 void speaker_stop(void);                        /* flush queue */
 void speaker_set_volume(int v);
 int  speaker_get_volume(void);
+void speaker_set_stream_enabled(int en);        /* 0 = port 8093 closed (default), 1 = open */
+int  speaker_get_stream_enabled(void);
 int  speaker_is_playing(void);
 int  speaker_list(char *out, size_t cap);       /* space separated sound names */
 
