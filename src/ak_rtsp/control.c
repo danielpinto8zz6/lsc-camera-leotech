@@ -434,24 +434,28 @@ static void do_set(int fd, const char *param, const char *value)
     } else if (!strcmp(param, "isp.saturation")) {
         int v = atoi(value);
         if (v < -50 || v > 50) { reply(fd, "ERR isp.saturation range [-50,50]"); return; }
+        motion_suppress_ms(3000);
         if (isp_set_saturation(v) != 0) { reply(fd, "ERR isp_set_saturation failed"); return; }
         g_isp_saturation = v;
         reply(fd, "OK isp.saturation=%d", v);
     } else if (!strcmp(param, "isp.contrast")) {
         int v = atoi(value);
         if (v < -50 || v > 50) { reply(fd, "ERR isp.contrast range [-50,50]"); return; }
+        motion_suppress_ms(3000);
         if (isp_set_contrast(v) != 0) { reply(fd, "ERR isp_set_contrast failed"); return; }
         g_isp_contrast = v;
         reply(fd, "OK isp.contrast=%d", v);
     } else if (!strcmp(param, "isp.brightness")) {
         int v = atoi(value);
         if (v < -50 || v > 50) { reply(fd, "ERR isp.brightness range [-50,50]"); return; }
+        motion_suppress_ms(3000);
         if (isp_set_brightness(v) != 0) { reply(fd, "ERR isp_set_brightness failed"); return; }
         g_isp_brightness = v;
         reply(fd, "OK isp.brightness=%d", v);
     } else if (!strcmp(param, "isp.sharpness")) {
         int v = atoi(value);
         if (v < -50 || v > 50) { reply(fd, "ERR isp.sharpness range [-50,50]"); return; }
+        motion_suppress_ms(3000);
         if (isp_set_sharpness(v) != 0) { reply(fd, "ERR isp_set_sharpness failed"); return; }
         g_isp_sharpness = v;
         reply(fd, "OK isp.sharpness=%d", v);
@@ -460,6 +464,7 @@ static void do_set(int fd, const char *param, const char *value)
         if (on < 0) { reply(fd, "ERR invalid %s value %s (want on|off)", param, value); return; }
         int f = g_img_flip, m = g_img_mirror;
         if (!strcmp(param, "image.flip")) f = on; else m = on;
+        motion_suppress_ms(3000);
         if (image_apply_flip_mirror(f, m) != 0) { reply(fd, "ERR isp flip/mirror ioctl failed"); return; }
         reply(fd, "OK %s=%s", param, on ? "on" : "off");
     } else if (!strcmp(param, "audio.volume")) {

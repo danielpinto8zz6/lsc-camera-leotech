@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "ircut.h"
+#include "motion.h"
 
 /* GPIO values from _ht_hw_settings.ini — ircut_type = 1 (IRCUT_LINE_TYPE_A_B)
  *
@@ -147,6 +148,7 @@ static void ir_led_apply(void)
 void ircut_set_ir_led_mode(int mode)
 {
     if (mode < IR_LED_AUTO || mode > IR_LED_OFF) return;
+    if (g_ir_led_mode != mode) motion_suppress_ms(3000);
     g_ir_led_mode = mode;
     ir_led_apply();
     printf("[ak_rtsp] ircut: IR LED mode %s\n",
