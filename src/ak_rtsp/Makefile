@@ -59,6 +59,7 @@ SRCS    = main.c \
           recorder.c \
           motion.c \
           ntp.c \
+          wifi_wd.c \
           jpeg_enc.c \
           version.c \
           $(wildcard ../smolrtsp/src/*.c) \

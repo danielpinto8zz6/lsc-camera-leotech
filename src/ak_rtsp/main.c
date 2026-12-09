@@ -25,6 +25,7 @@
 #include "recorder.h"
 #include "motion.h"
 #include "ntp.h"
+#include "wifi_wd.h"
 #include "ota.h"
 #include "speaker.h"
 #include "mqtt.h"
@@ -290,6 +291,7 @@ int main(int argc, char **argv)
 
     night_start();  /* needs AE samples flowing, so start after ae_start() */
     ntp_start();
+    wifi_wd_start();
     motion_start();
     recorder_start();
     control_load_config();  /* LEO 2026-11-24: persistent settings (port 8091 SAVE) */
@@ -373,6 +375,7 @@ int main(int argc, char **argv)
     recorder_stop();
     recorder_sd_unmount();
     motion_stop();
+    wifi_wd_stop();
     ntp_stop();
     night_stop();
 #ifdef AEC_CUSTOM
@@ -388,6 +391,7 @@ err:
     rtsp_media_stop();
     recorder_stop();
     motion_stop();
+    wifi_wd_stop();
     ntp_stop();
     night_stop();
 #ifdef AEC_CUSTOM
