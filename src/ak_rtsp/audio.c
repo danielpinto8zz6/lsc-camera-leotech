@@ -11,6 +11,7 @@
 #include "ak_ioctls.h"
 #include "audio.h"
 #include "speaker.h"
+#include "smoke_alarm.h"
 
 static int g_audio_fd = -1;
 
@@ -358,6 +359,7 @@ static void *audio_capture_loop(void *arg)
         slot->n_samples = ns;
         g_ring_write++;
         pthread_mutex_unlock(&g_ring_lock);
+        smoke_alarm_feed(tmp, ns);
     }
     return NULL;
 }
@@ -371,6 +373,8 @@ static volatile int g_audio_thread_started = 0;
 int audio_start(void)
 {
     if (audio_init_capture() < 0) return -1;
+
+    smoke_alarm_init();
 
     pthread_mutex_lock(&g_ring_lock);
     g_ring_write = 0;

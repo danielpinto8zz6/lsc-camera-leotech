@@ -35,6 +35,7 @@
 #include "control.h"
 #include "jpeg_enc.h"
 #include "motion.h"
+#include "smoke_alarm.h"
 #include "speaker.h"
 #include "recorder.h"
 
@@ -294,10 +295,13 @@ static const char *map_val(const char *key, const char *v)
 {
     if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror") ||
         !strcmp(key, "ir_state") || !strcmp(key, "sd_record") ||
-        !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion"))
+        !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion") ||
+        !strcmp(key, "smoke_alarm_enable"))
         return !strcmp(v, "on") ? "ON" : "OFF";
     if (!strcmp(key, "motion"))
         return !strcmp(v, "motion") ? "ON" : "OFF";
+    if (!strcmp(key, "smoke_alarm"))
+        return !strcmp(v, "alarm") ? "ON" : "OFF";
     return v;
 }
 
@@ -318,10 +322,13 @@ static const state_map_t g_states[] = {
     { "sd_record",          "record.enabled" },
     { "sd_state",           "record.state" },
     { "sd_free",            "record.sd_free_mb" },
-    { "motion",             "motion.state" },
-    { "motion_enable",      "motion.enabled" },
-    { "record_on_motion",   "record.on_motion" },
-    { "motion_sensitivity", "motion.sensitivity" },
+    { "motion",                  "motion.state" },
+    { "motion_enable",           "motion.enabled" },
+    { "record_on_motion",        "record.on_motion" },
+    { "motion_sensitivity",      "motion.sensitivity" },
+    { "smoke_alarm",             "smoke_alarm.state" },
+    { "smoke_alarm_enable",      "smoke_alarm.enabled" },
+    { "smoke_alarm_sensitivity", "smoke_alarm.sensitivity" },
 };
 #define N_STATES (sizeof g_states / sizeof g_states[0])
 static char g_last[N_STATES][24];
@@ -384,6 +391,12 @@ static void publish_discovery(void)
     disc("switch", "record_on_motion", e);
     snprintf(e, sizeof e, "\"name\":\"Motion sensitivity\",\"ent_cat\":\"config\",\"ic\":\"mdi:tune\"," ST("motion_sensitivity") "," CMD("motion_sensitivity") ",\"min\":1,\"max\":100,\"step\":1,\"mode\":\"slider\"", g_base, g_base);
     disc("number", "motion_sensitivity", e);
+    snprintf(e, sizeof e, "\"name\":\"Smoke alarm sound\",\"dev_cla\":\"smoke\",\"ic\":\"mdi:smoke-detector-alert\"," ST("smoke_alarm"), g_base);
+    disc("binary_sensor", "smoke_alarm", e);
+    snprintf(e, sizeof e, "\"name\":\"Smoke alarm listener\",\"ic\":\"mdi:ear-hearing\"," ST("smoke_alarm_enable") "," CMD("smoke_alarm_enable"), g_base, g_base);
+    disc("switch", "smoke_alarm_enable", e);
+    snprintf(e, sizeof e, "\"name\":\"Smoke alarm sensitivity\",\"ent_cat\":\"config\",\"ic\":\"mdi:tune\"," ST("smoke_alarm_sensitivity") "," CMD("smoke_alarm_sensitivity") ",\"min\":1,\"max\":100,\"step\":1,\"mode\":\"slider\"", g_base, g_base);
+    disc("number", "smoke_alarm_sensitivity", e);
     snprintf(e, sizeof e, "\"name\":\"Volume\",\"ic\":\"mdi:volume-high\"," ST("volume") "," CMD("volume") ",\"min\":0,\"max\":200,\"step\":5,\"unit_of_meas\":\"%%\",\"mode\":\"slider\"", g_base, g_base);
     disc("number", "volume", e);
     static const char *isp[4][2] = { {"brightness","Brightness"}, {"contrast","Contrast"}, {"saturation","Saturation"}, {"sharpness","Sharpness"} };
@@ -484,18 +497,20 @@ static void handle_cmd(const char *topic, const char *payload)
         sync(); sleep(1); reboot(RB_AUTOBOOT); return;
     }
 
-    char key[24]; const char *sl = strchr(k, '/');
+    char key[32]; const char *sl = strchr(k, '/');
     if (!sl || strcmp(sl, "/set") || (size_t)(sl - k) >= sizeof key) return;
     memcpy(key, k, sl - k); key[sl - k] = 0;
     const char *param = NULL, *val = payload;
     for (size_t i = 0; i < N_STATES; i++) if (!strcmp(g_states[i].key, key)) param = g_states[i].param;
-    if (!param || !strcmp(key, "day_night") || !strcmp(key, "ir_state") || !strcmp(key, "sd_state") || !strcmp(key, "sd_free") || !strcmp(key, "motion")) return;
+    if (!param || !strcmp(key, "day_night") || !strcmp(key, "ir_state") || !strcmp(key, "sd_state") || !strcmp(key, "sd_free") || !strcmp(key, "motion") || !strcmp(key, "smoke_alarm")) return;
     if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror") ||
-        !strcmp(key, "sd_record") || !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion"))
+        !strcmp(key, "sd_record") || !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion") ||
+        !strcmp(key, "smoke_alarm_enable"))
         val = !strcmp(payload, "ON") ? "on" : "off";
     char num[16];
     if (!strcmp(key, "volume") || !strcmp(key, "brightness") || !strcmp(key, "contrast") ||
-        !strcmp(key, "saturation") || !strcmp(key, "sharpness") || !strcmp(key, "motion_sensitivity")) {
+        !strcmp(key, "saturation") || !strcmp(key, "sharpness") || !strcmp(key, "motion_sensitivity") ||
+        !strcmp(key, "smoke_alarm_sensitivity")) {
         snprintf(num, sizeof num, "%d", (int)atof(payload)); val = num;
     }
     control_api_set(param, val, 1);
@@ -582,6 +597,7 @@ static void *mqtt_loop(void *arg)
         publish_discovery();
         long long last_tx = now_ms(), last_state = now_ms(), last_full = now_ms(), last_snap = now_ms();
         int prev_motion = motion_is_detected();
+        int prev_smoke  = smoke_alarm_is_detected();
         for (;;) {
             if (g_reconnect) break;
             if (g_rediscover) { g_rediscover = 0; publish_discovery(); last_snap = now_ms(); }
@@ -604,19 +620,23 @@ static void *mqtt_loop(void *arg)
             free(pl);
             long long now = now_ms();
             int cur_motion = motion_is_detected();
-            if (cur_motion && !prev_motion) {
+            int cur_smoke  = smoke_alarm_is_detected();
+            int alert_edge = (cur_motion && !prev_motion) || (cur_smoke && !prev_smoke);
+            int alert_on   = cur_motion || cur_smoke;
+            if (alert_edge) {
                 publish_states(0);
                 last_state = now;
                 publish_snapshot_q(82);
                 last_snap = now;
-            } else if (cur_motion && now - last_snap >= 3000) {
+            } else if (alert_on && now - last_snap >= 3000) {
                 publish_snapshot_q(82);
                 last_snap = now;
-            } else if (!cur_motion && now - last_snap >= 60000) {
+            } else if (!alert_on && now - last_snap >= 60000) {
                 publish_snapshot_q(75);
                 last_snap = now;
             }
             prev_motion = cur_motion;
+            prev_smoke  = cur_smoke;
             if (now - last_state > 1000) {
                 int full = now - last_full > 300000;
                 publish_states(full); last_state = now;

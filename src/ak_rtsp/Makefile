@@ -50,6 +50,7 @@ SRCS    = main.c \
           vi.c \
           venc.c \
           audio.c \
+          smoke_alarm.c \
           rtsp.c \
           ircut.c \
           ae.c \

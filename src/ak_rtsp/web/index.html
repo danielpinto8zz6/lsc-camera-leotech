@@ -128,6 +128,13 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
  <div class="card"><h3>Volume</h3>
   <div class="row"><span>Speaker</span><span><input type="range" min="0" max="200" step="5" data-p="audio.volume"> <b class="val"></b> %</span></div>
   <div class="row"><span>Playback</span><button class="btn sec sm" onclick="api('stop')">■ Stop</button></div></div>
+ <div class="card"><h3>Smoke / fire alarm listener</h3>
+  <div class="row"><span>Listen for smoke alarm sound</span><label class="sw"><input type="checkbox" data-p="smoke_alarm.enabled"><span></span></label></div>
+  <div class="row"><span>Sensitivity</span><span><input type="range" min="1" max="100" step="1" data-p="smoke_alarm.sensitivity"> <b class="val"></b></span></div>
+  <div class="row"><span>Status</span><span id="smkst" class="val">–</span></div>
+  <div class="row"><span>Last tone match</span><span id="smkdbg" class="val">–</span></div>
+  <p class="hint">Listens on-chip for 2.8–3.6 kHz piezo smoke/fire alarm tones (continuous or T3 beep-beep-beep). Press your alarm's Test button for ~3 s to verify.</p>
+ </div>
  <div class="card"><h3>Sounds in the camera</h3><div id="slist"></div><p class="hint" id="sfree"></p>
   <button class="btn sec sm" id="srest">Restore built-in sounds</button></div>
  <div class="card"><h3>Upload your own sound</h3><div class="f">
@@ -269,6 +276,11 @@ async function load(){const j=await req('state');if(j.setup){showLogin(1);return
  const mot=p['motion.state']=='motion';
  $('#rmot').textContent=mot?'motion detected':'clear';
  $('#rmot').style.color=mot?'var(--bad)':'var(--ok)';
+ const smk=p['smoke_alarm.state']=='alarm';
+ $('#smkst').textContent=smk?'ALARM DETECTED':'clear';
+ $('#smkst').style.color=smk?'var(--bad)':'var(--ok)';
+ const sf=Number(p['smoke_alarm.last_freq'])||0,sr=Number(p['smoke_alarm.last_rms'])||0;
+ $('#smkdbg').textContent=sf?(sf+' Hz · RMS '+sr):'none yet';
  const ns=p['ntp.synced']=='1';$('#ntps').textContent=ns?'synced':'waiting…';$('#ntps').style.color=ns?'var(--ok)':'var(--mut)';
  if(document.activeElement!==$('#ntph'))$('#ntph').value=p['ntp.server']||'';
  if(document.activeElement!==$('#ntptz'))$('#ntptz').value=p['ntp.tz']||'UTC0'}

@@ -25,6 +25,7 @@
 #include "speaker.h"
 #include "recorder.h"
 #include "motion.h"
+#include "smoke_alarm.h"
 #include "ntp.h"
 #include "rtsp.h"
 const char *build_version_string(void);  /* version.c (always rebuilt) */
@@ -293,6 +294,11 @@ static void do_list(int fd)
     reply(fd, "motion.sensitivity=%d",        motion_get_sensitivity());
     reply(fd, "motion.hold_sec=%d",           motion_get_hold_sec());
     reply(fd, "motion.state=%s (read-only)",  motion_is_detected() ? "motion" : "clear");
+    reply(fd, "smoke_alarm.enabled=%s",       smoke_alarm_get_enabled() ? "on" : "off");
+    reply(fd, "smoke_alarm.sensitivity=%d",   smoke_alarm_get_sensitivity());
+    reply(fd, "smoke_alarm.state=%s (read-only)", smoke_alarm_is_detected() ? "alarm" : "clear");
+    reply(fd, "smoke_alarm.last_freq=%d (read-only)", smoke_alarm_last_freq_hz());
+    reply(fd, "smoke_alarm.last_rms=%d (read-only)",  smoke_alarm_last_rms());
     {
         char ru[48], rp[48];
         rtsp_get_auth(ru, sizeof(ru), rp, sizeof(rp));
@@ -351,6 +357,11 @@ static void do_get(int fd, const char *param)
     else if (!strcmp(param, "motion.sensitivity"))    reply(fd, "motion.sensitivity=%d", motion_get_sensitivity());
     else if (!strcmp(param, "motion.hold_sec"))       reply(fd, "motion.hold_sec=%d", motion_get_hold_sec());
     else if (!strcmp(param, "motion.state"))          reply(fd, "motion.state=%s", motion_is_detected() ? "motion" : "clear");
+    else if (!strcmp(param, "smoke_alarm.enabled"))     reply(fd, "smoke_alarm.enabled=%s", smoke_alarm_get_enabled() ? "on" : "off");
+    else if (!strcmp(param, "smoke_alarm.sensitivity")) reply(fd, "smoke_alarm.sensitivity=%d", smoke_alarm_get_sensitivity());
+    else if (!strcmp(param, "smoke_alarm.state"))       reply(fd, "smoke_alarm.state=%s", smoke_alarm_is_detected() ? "alarm" : "clear");
+    else if (!strcmp(param, "smoke_alarm.last_freq"))   reply(fd, "smoke_alarm.last_freq=%d", smoke_alarm_last_freq_hz());
+    else if (!strcmp(param, "smoke_alarm.last_rms"))    reply(fd, "smoke_alarm.last_rms=%d", smoke_alarm_last_rms());
     else if (!strcmp(param, "rtsp.user")) {
         char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
         reply(fd, "rtsp.user=%s", ru);
@@ -532,6 +543,16 @@ static void do_set(int fd, const char *param, const char *value)
         if (v < 3 || v > 300) { reply(fd, "ERR motion.hold_sec range [3,300]"); return; }
         motion_set_hold_sec(v);
         reply(fd, "OK motion.hold_sec=%d", motion_get_hold_sec());
+    } else if (!strcmp(param, "smoke_alarm.enabled")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR invalid smoke_alarm.enabled value %s (want on|off)", value); return; }
+        smoke_alarm_set_enabled(on);
+        reply(fd, "OK smoke_alarm.enabled=%s", on ? "on" : "off");
+    } else if (!strcmp(param, "smoke_alarm.sensitivity")) {
+        int v = atoi(value);
+        if (v < 1 || v > 100) { reply(fd, "ERR smoke_alarm.sensitivity range [1,100]"); return; }
+        smoke_alarm_set_sensitivity(v);
+        reply(fd, "OK smoke_alarm.sensitivity=%d", smoke_alarm_get_sensitivity());
     } else if (!strcmp(param, "rtsp.user")) {
         if (strcmp(value, "-") != 0 && !rtsp_auth_valid_token(value)) {
             reply(fd, "ERR rtsp.user invalid characters (no spaces, quotes, or ':')");
@@ -613,6 +634,8 @@ static int do_save(int fd)
     fprintf(f, "motion.enabled %s\n", motion_get_enabled() ? "on" : "off");
     fprintf(f, "motion.sensitivity %d\n", motion_get_sensitivity());
     fprintf(f, "motion.hold_sec %d\n", motion_get_hold_sec());
+    fprintf(f, "smoke_alarm.enabled %s\n", smoke_alarm_get_enabled() ? "on" : "off");
+    fprintf(f, "smoke_alarm.sensitivity %d\n", smoke_alarm_get_sensitivity());
     {
         char ru[48], rp[48];
         rtsp_get_auth(ru, sizeof(ru), rp, sizeof(rp));

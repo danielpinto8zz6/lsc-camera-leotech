@@ -318,6 +318,7 @@ class CameraState:
     cam_id: str
     ip: str = ""
     motion: bool = False
+    smoke_alarm: bool = False
     discovered: bool = False
     proc: Optional[subprocess.Popen] = None
     rec_path: Optional[Path] = None
@@ -571,6 +572,7 @@ class MqttAiRecorder:
         log.info("Connected to MQTT broker %s:%d", self.mqtt_host, self.mqtt_port)
         client.subscribe("lsc/+/ip")
         client.subscribe("lsc/+/motion")
+        client.subscribe("lsc/+/smoke_alarm")
         client.subscribe("lsc/+/snapshot")
         client.subscribe("homeassistant/status")
 
@@ -600,23 +602,29 @@ class MqttAiRecorder:
             if ip and ip != "?":
                 cam.ip = ip
                 log.info("[%s] Learned camera IP: %s", cam_id, ip)
-        elif key == "motion":
+        elif key in ("motion", "smoke_alarm"):
             state = msg.payload.decode("utf-8", "ignore").strip().upper() == "ON"
-            prev = cam.motion
-            cam.motion = state
-            if state and not prev:
-                log.info("[%s] Motion ON", cam_id)
+            prev_active = cam.motion or cam.smoke_alarm
+            if key == "motion":
+                if state != cam.motion:
+                    log.info("[%s] Motion %s", cam_id, "ON" if state else "OFF")
+                cam.motion = state
+            else:
+                if state != cam.smoke_alarm:
+                    log.warning("[%s] Smoke alarm sound %s", cam_id, "ON" if state else "OFF")
+                cam.smoke_alarm = state
+            now_active = cam.motion or cam.smoke_alarm
+            if now_active and not prev_active:
                 threading.Thread(target=self._start_recording, args=(cam,), daemon=True).start()
-            elif not state and prev:
-                log.info("[%s] Motion OFF", cam_id)
+            elif not now_active and prev_active:
                 cam.fire_streak = 0
                 self.client.publish(f"lsc/{cam_id}/ai/person", "OFF", retain=True)
                 self.client.publish(f"lsc/{cam_id}/ai/fire", "OFF", retain=True)
                 self.client.publish(f"lsc/{cam_id}/ai/objects", "none", retain=True)
                 threading.Thread(target=self._stop_recording, args=(cam,), daemon=True).start()
         elif key == "snapshot":
-            # Only run AI when motion is active (0% idle CPU on 60 s heartbeat snapshots)
-            if cam.motion and self.models and msg.payload:
+            # Only run AI when motion or smoke alarm is active (0% idle CPU on 60 s heartbeats)
+            if (cam.motion or cam.smoke_alarm) and self.models and msg.payload:
                 threading.Thread(target=self._run_ai, args=(cam, bytes(msg.payload)), daemon=True).start()
 
     def _cleanup_loop(self) -> None:

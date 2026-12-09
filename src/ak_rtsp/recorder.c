@@ -2,6 +2,12 @@
 #include "ak_rtsp.h"
 #include "audio.h"
 #include "motion.h"
+#include "smoke_alarm.h"
+
+static inline int rec_trigger_active(void)
+{
+    return motion_is_detected() || smoke_alarm_is_detected();
+}
 
 #include <dirent.h>
 #include <errno.h>
@@ -651,7 +657,7 @@ static void ring_push(uint8_t type, uint8_t keyframe, uint32_t ts_ms,
 
     size_t need = sizeof(rec_pkt_hdr_t) + len;
     if (ring_free() < need) {
-        if (g_on_motion && !motion_is_detected()) {
+        if (g_on_motion && !rec_trigger_active()) {
             ring_drop_oldest_to_keyframe(need + 65536);
         } else {
             if (type == PKT_VIDEO) g_drop_wait_kf = 1;
@@ -669,7 +675,7 @@ static void ring_push(uint8_t type, uint8_t keyframe, uint32_t ts_ms,
     if (g_ring_head + need > REC_RING_SIZE) {
         size_t rem = REC_RING_SIZE - g_ring_head;
         if (ring_free() < rem + need) {
-            if (g_on_motion && !motion_is_detected()) {
+            if (g_on_motion && !rec_trigger_active()) {
                 ring_drop_oldest_to_keyframe(rem + need + 65536);
             } else {
                 if (type == PKT_VIDEO) g_drop_wait_kf = 1;
@@ -702,7 +708,7 @@ void recorder_push_video(const uint8_t *data, size_t len, uint32_t ts_ms, int is
     pthread_mutex_lock(&g_lock);
     if (g_enabled && g_ring) {
         ring_push(PKT_VIDEO, (uint8_t)(is_keyframe ? 1 : 0), ts_ms, data, len);
-        if (!g_on_motion || motion_is_detected())
+        if (!g_on_motion || rec_trigger_active())
             pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
@@ -714,7 +720,7 @@ void recorder_push_audio(const int16_t *pcm, size_t n_samples)
     pthread_mutex_lock(&g_lock);
     if (g_enabled && g_ring) {
         ring_push(PKT_AUDIO, 1, 0, pcm, n_samples * sizeof(int16_t));
-        if (!g_on_motion || motion_is_detected())
+        if (!g_on_motion || rec_trigger_active())
             pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
@@ -741,7 +747,7 @@ static void *recorder_thread(void *arg)
     for (;;) {
         pthread_mutex_lock(&g_lock);
         while (!g_quit) {
-            int want = g_enabled && (!g_on_motion || motion_is_detected());
+            int want = g_enabled && (!g_on_motion || rec_trigger_active());
             if (!want && avi.fp != NULL) break;
             if (want && (g_ring_head != g_ring_tail)) break;
             if (!want) {
@@ -770,7 +776,7 @@ static void *recorder_thread(void *arg)
             }
         }
 
-        int want_rec = !g_quit && g_enabled && (!g_on_motion || motion_is_detected());
+        int want_rec = !g_quit && g_enabled && (!g_on_motion || rec_trigger_active());
         if (!want_rec) {
             pthread_mutex_unlock(&g_lock);
             if (avi.fp) {

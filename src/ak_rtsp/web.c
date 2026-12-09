@@ -310,6 +310,7 @@ static void state_json(int fd)
         "record.enabled","record.segment_sec","record.loop","record.min_free_mb","record.on_motion",
         "record.state","record.sd_mounted","record.sd_total_mb","record.sd_free_mb","record.file","record.bytes",
         "motion.enabled","motion.sensitivity","motion.hold_sec","motion.state",
+        "smoke_alarm.enabled","smoke_alarm.sensitivity","smoke_alarm.state","smoke_alarm.last_freq","smoke_alarm.last_rms",
         "ntp.server","ntp.tz","ntp.synced" };
     size_t cap = 8192; char *b = malloc(cap); if (!b) { jerr(fd, 500, "mem"); return; }
     size_t o = 0; char v[96], e[200], ip[20];
@@ -726,7 +727,9 @@ static void handle(req_t *r)
         static const char *allowed[] = { "night.mode","ir.led","led.state","image.flip","image.mirror","audio.volume","speaker.stream_enabled",
             "isp.brightness","isp.contrast","isp.saturation","isp.sharpness","ae.enabled","ae.exp_max",
             "record.enabled","record.segment_sec","record.loop","record.min_free_mb","record.on_motion",
-            "motion.enabled","motion.sensitivity","motion.hold_sec","ntp.server","ntp.tz", NULL };
+            "motion.enabled","motion.sensitivity","motion.hold_sec",
+            "smoke_alarm.enabled","smoke_alarm.sensitivity",
+            "ntp.server","ntp.tz", NULL };
         int ok = 0; for (int i = 0; allowed[i]; i++) if (!strcmp(prm, allowed[i])) ok = 1;
         if (!ok) jerr2(r->fd, 400, "param", "parameter not allowed");
         else if (control_api_set(prm, val, 1)) jerr2(r->fd, 400, "value", "value cannot be set");
