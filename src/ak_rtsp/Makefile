@@ -131,7 +131,8 @@ version.o: version.c FORCE
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	-pwsh -NoProfile -NonInteractive -Command "$$ErrorActionPreference='SilentlyContinue'; Get-ChildItem -Path '.' -Filter '*.o' | Remove-Item -Force; Get-ChildItem -Path '../smolrtsp' -Recurse -Filter '*.o' | Remove-Item -Force; Remove-Item -Force '$(TARGET)','$(TARGET_DBG)','$(TARGET_HOOK)','$(TARGET_TOOL)','$(TARGET_DIV0)','version_info.h'; exit 0"
+	rm -f *.o quirc/*.o $(TARGET) $(TARGET_DBG) $(TARGET_HOOK) $(TARGET_TOOL) $(TARGET_DIV0) version_info.h
+	find ../smolrtsp -name '*.o' -delete 2>/dev/null || true
 
 # -----------------------------------------------------------------------
 # firmware — builds the flashable, timestamped APP squashfs image

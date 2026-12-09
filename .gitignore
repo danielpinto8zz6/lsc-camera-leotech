@@ -1,6 +1,9 @@
 *.o
 src/ak_rtsp/ak_rtsp
 src/ak_rtsp/flash_tool
+src/ak_rtsp/isp_dump
+src/ak_rtsp/isp_hook.so
+src/ak_rtsp/patch_div0
 src/ak_rtsp/web_html.h
 src/ak_rtsp/build_number.txt
 src/ak_rtsp/app_patched/

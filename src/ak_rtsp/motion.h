@@ -1,7 +1,7 @@
 #pragma once
-/* Software motion detection on the 320x180 TD VI channel (g_vi_td_bufs[0]).
+/* Software motion detection on the 640x360 sub VI channel (g_vi_sub_bufs[0]).
  *
- * Samples the luma (Y) plane at ~5 Hz, divides it into a 16x9 grid of 20x20
+ * Samples the luma (Y) plane at ~5 Hz, divides it into a 16x9 grid of 40x40
  * blocks, and compares block means against an adaptive background while
  * rejecting global illumination shifts (AE exposure steps, day/night transitions). */
 
