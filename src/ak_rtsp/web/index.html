@@ -164,6 +164,12 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
   <div class="row"><span>Uptime</span><b class="val" id="yup">–</b></div>
   <div class="row"><span>Free RAM</span><b class="val" id="ymem">–</b></div>
   <div class="bt" style="margin-top:12px"><button class="btn sec" id="yrst">Restart</button><button class="btn red" id="ydef">Default image settings</button><button class="btn sec" id="yout">Log out</button></div></div>
+ <div class="card"><h3>Time &amp; NTP</h3><div class="f">
+  <div class="row" style="padding-top:0"><span>Clock synced</span><b class="val" id="ntps">–</b></div>
+  <input type="text" id="ntph" maxlength="60" placeholder="NTP server (empty = default pool)">
+  <input type="text" id="ntptz" maxlength="60" placeholder="POSIX TZ (e.g. UTC0, WET0WEST,M3.5.0/1,M10.5.0)">
+  <p class="hint">Used for SD card recording folder dates and timestamps.</p>
+  <div class="bt"><button class="btn" id="ntpsave">Save time settings</button></div></div></div>
  <div class="card"><h3>Password protection</h3><div class="f">
   <div class="row" style="padding-top:0"><span>State</span><b class="val" id="pstate">–</b></div>
   <input type="password" id="pold" autocomplete="current-password" placeholder="current password">
@@ -252,7 +258,10 @@ async function load(){const j=await req('state');if(j.setup){showLogin(1);return
  $('#rfile').textContent=(p['record.file']&&p['record.file']!='none')?(p['record.file']+' ('+(kb>1024?(kb/1024).toFixed(1)+' MB':kb+' kB')+')'):'–';
  const mot=p['motion.state']=='motion';
  $('#rmot').textContent=mot?'motion detected':'clear';
- $('#rmot').style.color=mot?'var(--bad)':'var(--ok)'}
+ $('#rmot').style.color=mot?'var(--bad)':'var(--ok)';
+ const ns=p['ntp.synced']=='1';$('#ntps').textContent=ns?'synced':'waiting…';$('#ntps').style.color=ns?'var(--ok)':'var(--mut)';
+ if(document.activeElement!==$('#ntph'))$('#ntph').value=p['ntp.server']||'';
+ if(document.activeElement!==$('#ntptz'))$('#ntptz').value=p['ntp.tz']||'UTC0'}
 async function play(n){const r=await fetch('/api/play?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});if(r.ok)toast('▶ '+n);else toast('cannot play',1)}
 async function del(n,b){if(!confirm('Delete sound '+n+'?'+(b?' (built-in – can be restored)':'')))return;const r=await fetch('/api/delete?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});const j=await r.json();j.ok?toast('Deleted'):toast(em(j),1);load()}
 function slug(s){return s.replace(/\.[^.]+$/,'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,40)}
@@ -282,6 +291,9 @@ $('#qgo').onclick=async()=>{const j=await api('qr');if(j.ok){toast('Scanning for
 $('#qno').onclick=async()=>{await api('qr_cancel');load()};
 $('#srest').onclick=async()=>{const j=await api('restore_sounds');if(j.ok){toast('Built-in sounds restored');load()}};
 $('#ynsave').onclick=async()=>{const j=await api('name',{name:$('#yname').value.trim()});if(j.ok){toast('Name saved');load()}};
+$('#ntpsave').onclick=async()=>{const h=$('#ntph').value.trim()||'-',z=$('#ntptz').value.trim()||'UTC0';
+ const j1=await api('set',{param:'ntp.server',value:h});if(!j1.ok)return;
+ const j2=await api('set',{param:'ntp.tz',value:z});if(j2.ok){toast('Time settings saved');load()}};
 $('#pgo').onclick=async()=>{const n=$('#pnew').value;if(n.length<6){toast('Password must have at least 6 characters',1);return}
  const j=await api('password',{old:$('#pold').value,new:n});if(j.ok){toast('Password set');$('#pold').value=$('#pnew').value='';showLogin(0)}};
 $('#poff').onclick=async()=>{if(!confirm('Turn the password off? Anyone on the network can then open this page.'))return;

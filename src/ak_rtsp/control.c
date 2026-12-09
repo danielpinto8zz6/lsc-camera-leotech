@@ -25,6 +25,7 @@
 #include "speaker.h"
 #include "recorder.h"
 #include "motion.h"
+#include "ntp.h"
 #include "rtsp.h"
 const char *build_version_string(void);  /* version.c (always rebuilt) */
 #include <sys/stat.h>
@@ -296,6 +297,14 @@ static void do_list(int fd)
         rtsp_get_auth(ru, sizeof(ru), rp, sizeof(rp));
         reply(fd, "rtsp.user=%s", ru[0] ? ru : "(none)");
     }
+    {
+        char ns[64], tz[64];
+        ntp_get_server(ns, sizeof(ns));
+        ntp_get_tz(tz, sizeof(tz));
+        reply(fd, "ntp.server=%s", ns[0] ? ns : "(default)");
+        reply(fd, "ntp.tz=%s", tz);
+        reply(fd, "ntp.synced=%d (read-only)", ntp_is_synced());
+    }
     reply(fd, ".");
 }
 
@@ -344,6 +353,15 @@ static void do_get(int fd, const char *param)
         char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
         reply(fd, "rtsp.user=%s", ru);
     }
+    else if (!strcmp(param, "ntp.server")) {
+        char ns[64]; ntp_get_server(ns, sizeof(ns));
+        reply(fd, "ntp.server=%s", ns);
+    }
+    else if (!strcmp(param, "ntp.tz")) {
+        char tz[64]; ntp_get_tz(tz, sizeof(tz));
+        reply(fd, "ntp.tz=%s", tz);
+    }
+    else if (!strcmp(param, "ntp.synced"))            reply(fd, "ntp.synced=%d", ntp_is_synced());
     else if (!strcmp(param, "record.state"))          reply(fd, "record.state=%s", recorder_state_name(recorder_get_state()));
     else if (!strcmp(param, "record.sd_mounted"))     reply(fd, "record.sd_mounted=%d", recorder_sd_mounted());
     else if (!strcmp(param, "record.sd_total_mb")) {
@@ -518,6 +536,22 @@ static void do_set(int fd, const char *param, const char *value)
         char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
         rtsp_set_auth(ru, !strcmp(value, "-") ? "" : value);
         reply(fd, "OK rtsp.pass=***");
+    } else if (!strcmp(param, "ntp.server")) {
+        if (strcmp(value, "-") != 0 && !ntp_valid_token(value)) {
+            reply(fd, "ERR ntp.server invalid hostname");
+            return;
+        }
+        ntp_set_server(value);
+        char ns[64]; ntp_get_server(ns, sizeof(ns));
+        reply(fd, "OK ntp.server=%s", ns);
+    } else if (!strcmp(param, "ntp.tz")) {
+        if (strcmp(value, "-") != 0 && !ntp_valid_token(value)) {
+            reply(fd, "ERR ntp.tz invalid POSIX TZ string");
+            return;
+        }
+        ntp_set_tz(value);
+        char tz[64]; ntp_get_tz(tz, sizeof(tz));
+        reply(fd, "OK ntp.tz=%s", tz);
     } else if (!strcmp(param, "venc.minqp") || !strcmp(param, "venc.maxqp")) {
         reply(fd, "ERR %s is read-only in this version "
                   "(requires an encoder restart, not yet implemented)", param);
@@ -573,6 +607,13 @@ static int do_save(int fd)
             fprintf(f, "rtsp.user %s\n", ru);
             fprintf(f, "rtsp.pass %s\n", rp);
         }
+    }
+    {
+        char ns[64], tz[64];
+        ntp_get_server(ns, sizeof(ns));
+        ntp_get_tz(tz, sizeof(tz));
+        if (ns[0]) fprintf(f, "ntp.server %s\n", ns);
+        if (tz[0]) fprintf(f, "ntp.tz %s\n", tz);
     }
     for (int i = 0; i < LED_COUNT; i++) {
         int v = g_led_set[i] >= 0 ? g_led_set[i] : led_read(i);
