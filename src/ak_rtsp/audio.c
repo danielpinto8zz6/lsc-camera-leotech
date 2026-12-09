@@ -47,8 +47,9 @@ struct audio_slot {
 };
 
 static struct audio_slot g_ring[AUDIO_RING_SLOTS];
-static volatile uint32_t g_ring_write = 0; /* total periods produced */
-static volatile uint32_t g_ring_read  = 0; /* total periods consumed */
+static pthread_mutex_t   g_ring_lock  = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t          g_ring_write = 0; /* total periods produced */
+static uint32_t          g_ring_read  = 0; /* total periods consumed */
 
 /* Reports exactly which step failed (added after a real hardware run came
  * back with a bare "audio_init: config ioctl: Not a tty" (ENOTTY) and no
@@ -326,10 +327,10 @@ static void *audio_capture_loop(void *arg)
 {
     (void)arg;
 
+    int16_t tmp[AUDIO_PERIOD_SAMPLES];
     int consecutive_fails = 0;
     while (g_audio_running) {
-        struct audio_slot *slot = &g_ring[g_ring_write % AUDIO_RING_SLOTS];
-        ssize_t n = read(g_audio_fd, slot->samples, sizeof(slot->samples));
+        ssize_t n = read(g_audio_fd, tmp, sizeof(tmp));
         if (n < 0) {
             if (errno == EINTR) continue;
             perror("[audio] read");
@@ -349,8 +350,14 @@ static void *audio_capture_loop(void *arg)
             usleep(10000);
             continue;
         }
-        slot->n_samples = (size_t)n / sizeof(int16_t);
+        size_t ns = (size_t)n / sizeof(int16_t);
+        if (ns > AUDIO_PERIOD_SAMPLES) ns = AUDIO_PERIOD_SAMPLES;
+        pthread_mutex_lock(&g_ring_lock);
+        struct audio_slot *slot = &g_ring[g_ring_write % AUDIO_RING_SLOTS];
+        memcpy(slot->samples, tmp, ns * sizeof(int16_t));
+        slot->n_samples = ns;
         g_ring_write++;
+        pthread_mutex_unlock(&g_ring_lock);
     }
     return NULL;
 }
@@ -365,8 +372,10 @@ int audio_start(void)
 {
     if (audio_init_capture() < 0) return -1;
 
+    pthread_mutex_lock(&g_ring_lock);
     g_ring_write = 0;
     g_ring_read  = 0;
+    pthread_mutex_unlock(&g_ring_lock);
     g_audio_running = 1;
 
     if (pthread_create(&g_audio_tid, NULL, audio_capture_loop, NULL) != 0) {
@@ -415,7 +424,11 @@ void audio_stop(void)
 int audio_get_frame(int16_t *buf, size_t max_samples, size_t *out_samples)
 {
     if (!g_audio_running) return -1;
-    if (g_ring_read >= g_ring_write) return 0;
+    pthread_mutex_lock(&g_ring_lock);
+    if (g_ring_read >= g_ring_write) {
+        pthread_mutex_unlock(&g_ring_lock);
+        return 0;
+    }
 
     /* Producer lapped us — drop the oldest slots we can no longer trust. */
     if (g_ring_write - g_ring_read > AUDIO_RING_SLOTS)
@@ -427,6 +440,7 @@ int audio_get_frame(int16_t *buf, size_t max_samples, size_t *out_samples)
     memcpy(buf, slot->samples, n * sizeof(int16_t));
     *out_samples = n;
     g_ring_read++;
+    pthread_mutex_unlock(&g_ring_lock);
     return 1;
 }
 
