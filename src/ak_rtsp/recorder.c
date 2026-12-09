@@ -73,9 +73,10 @@ static int g_min_free_mb = 200;
 static int g_on_motion   = 0;
 
 /* Status */
-static rec_state_t g_state = REC_STATE_OFF;
-static char        g_cur_file[128] = "";
-static uint64_t    g_cur_bytes     = 0;
+static rec_state_t  g_state = REC_STATE_OFF;
+static char         g_cur_file[128] = "";
+static uint64_t     g_cur_bytes     = 0;
+static volatile int g_user_unmounted = 0;
 
 /* Ring buffer */
 static uint8_t *g_ring       = NULL;
@@ -111,6 +112,7 @@ int recorder_sd_mounted(void)
 
 int recorder_sd_mount(void)
 {
+    g_user_unmounted = 0;
     if (recorder_sd_mounted()) return 0;
 
     if (access("/dev/mmcblk0", F_OK) != 0) {
@@ -129,7 +131,7 @@ int recorder_sd_mount(void)
     for (int d = 0; devs[d]; d++) {
         if (access(devs[d], F_OK) != 0) continue;
         for (int t = 0; fss[t]; t++) {
-            if (mount(devs[d], "/mnt", fss[t], 0, NULL) == 0) {
+            if (mount(devs[d], "/mnt", fss[t], MS_NOATIME, NULL) == 0) {
                 printf("[recorder] mounted %s (%s) on /mnt\n", devs[d], fss[t]);
                 return 0;
             }
@@ -140,6 +142,7 @@ int recorder_sd_mount(void)
 
 int recorder_sd_unmount(void)
 {
+    g_user_unmounted = 1;
     recorder_set_enabled(0);
     /* Wait briefly for writer thread to close active file */
     for (int i = 0; i < 30; i++) {
@@ -729,6 +732,12 @@ static void *recorder_thread(void *arg)
     long long last_sd_check_ms = 0;
     long long last_space_check_ms = 0;
 
+    /* Auto-mount SD card at startup if present and not explicitly unmounted */
+    if (!g_user_unmounted && !recorder_sd_mounted() && access("/dev/mmcblk0", F_OK) == 0) {
+        recorder_sd_mount();
+        last_sd_check_ms = mono_ms();
+    }
+
     for (;;) {
         pthread_mutex_lock(&g_lock);
         while (!g_quit) {
@@ -740,10 +749,24 @@ static void *recorder_thread(void *arg)
                 g_cur_file[0] = '\0';
                 g_cur_bytes = 0;
             }
-            if (g_enabled && g_on_motion) {
-                cond_timedwait_ms(200); /* 200ms poll for motion changes */
-            } else {
-                pthread_cond_wait(&g_cond, &g_lock);
+            int poll_ms = (g_enabled && g_on_motion) ? 200 : 3000;
+            cond_timedwait_ms(poll_ms);
+
+            /* While idle (e.g. recording off or waiting for motion), still
+             * auto-mount an inserted SD card unless user safely unmounted it. */
+            if (!g_quit && !avi.fp) {
+                long long now_idle = mono_ms();
+                if (now_idle - last_sd_check_ms >= 3000) {
+                    last_sd_check_ms = now_idle;
+                    pthread_mutex_unlock(&g_lock);
+                    int dev_present = (access("/dev/mmcblk0", F_OK) == 0);
+                    if (g_user_unmounted) {
+                        if (!dev_present) g_user_unmounted = 0; /* card pulled -> re-arm auto-mount */
+                    } else if (dev_present && !recorder_sd_mounted()) {
+                        recorder_sd_mount();
+                    }
+                    pthread_mutex_lock(&g_lock);
+                }
             }
         }
 
@@ -978,6 +1001,7 @@ void recorder_set_enabled(int en)
     if (new_en != g_enabled) {
         g_enabled = new_en;
         if (new_en) {
+            g_user_unmounted = 0;
             g_ring_head = g_ring_tail = 0;
             g_drop_wait_kf = 1;
         }
