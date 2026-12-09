@@ -27,6 +27,7 @@
 #include "control.h"
 #include "recorder.h"
 #include "rtsp.h"
+#include "jpeg_enc.h"
 #include "speaker.h"
 #include "ota.h"
 #include "md5.h"
@@ -389,6 +390,21 @@ static void handle(req_t *r)
         char *copy = malloc(n); if (!copy) { jerr(r->fd, 500, "mem"); return; }
         memcpy(copy, g_vi_sub_bufs[0], n);
         respond(r->fd, 200, "application/octet-stream", NULL, copy, n); free(copy); return;
+    }
+    if (!strcmp(api, "snapshot.jpg")) {
+        if (!g_vi_sub_bufs[0]) { jerr(r->fd, 500, "no frame"); return; }
+        const int W = 640, H = 360;
+        size_t nv12_sz = (size_t)W * H * 3 / 2;
+        uint8_t *src = malloc(nv12_sz);
+        if (!src) { jerr(r->fd, 500, "mem"); return; }
+        memcpy(src, g_vi_sub_bufs[0], nv12_sz);
+        size_t jpg_sz = 0;
+        uint8_t *jpg = jpeg_encode_nv12(src, W, H, 80, &jpg_sz);
+        free(src);
+        if (!jpg) { jerr(r->fd, 500, "jpeg encode failed"); return; }
+        respond(r->fd, 200, "image/jpeg", NULL, (const char *)jpg, jpg_sz);
+        free(jpg);
+        return;
     }
     if (!strcmp(api, "snapshot.bmp")) {
         if (!g_vi_sub_bufs[0]) { jerr(r->fd, 500, "no frame"); return; }

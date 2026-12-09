@@ -58,6 +58,7 @@ SRCS    = main.c \
           recorder.c \
           motion.c \
           ntp.c \
+          jpeg_enc.c \
           version.c \
           $(wildcard ../smolrtsp/src/*.c) \
           $(wildcard ../smolrtsp/src/types/*.c) \
