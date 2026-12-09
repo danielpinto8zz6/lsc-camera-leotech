@@ -65,11 +65,11 @@ if [ -d "$SCRIPT_DIR/leo_sounds" ]; then rm -rf "$PATCHED/share/leo_sounds"; cp 
 
 cd "$FW_DIR"
 rm -f new_app_gzip.squashfs
-mksquashfs app_patched new_app_gzip.squashfs -comp gzip -b 131072 -all-root -noappend
+mksquashfs app_patched new_app_gzip.squashfs -comp gzip -b 131072 -all-root -no-xattrs -noappend
 
 echo "Round-trip verifying..."
 rm -rf /tmp/rt_check
-unsquashfs -d /tmp/rt_check new_app_gzip.squashfs >/dev/null
+unsquashfs -no-xattrs -d /tmp/rt_check new_app_gzip.squashfs >/dev/null
 if ! diff <(cd app_patched && find . -type f -exec md5sum {} \; | sort) \
           <(cd /tmp/rt_check && find . -type f -exec md5sum {} \; | sort); then
     echo "FATAL: round-trip verification mismatch, aborting." >&2
