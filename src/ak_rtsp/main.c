@@ -306,6 +306,7 @@ int main(int argc, char **argv)
     speaker_boot_announce_start();  /* LEO build25: fw_ready / Wi-Fi help prompts */  /* LEO 2026-11-24: speaker amp GPIO + stream server 8093 */
     if (audio_start() < 0)
         printf("[ak_rtsp] audio: init failed, continuing video-only\n");
+    if (rtsp_media_start() < 0) goto err;
 
     /* Grab-then-exit: DQBUF blocks (O_NONBLOCK temporarily cleared in
      * vi_grab_sub_frame) until the first sub channel frame arrives. */
@@ -342,10 +343,6 @@ int main(int argc, char **argv)
         pfd.fd     = server_fd;
         pfd.events = POLLIN;
 
-        /* While waiting for a client, drain the VENC ring so it doesn't wrap.
-         * anyka_ipc polls GET_STREAM continuously even without a connected client.
-         * Without draining, the ring wraps in ~3s at 2Mbps (ENC_VENC_SIZE=777KB),
-         * and the next client would need up to one GOP (2s) to sync to an I-frame. */
         if (g_grab_request) {
             g_grab_request = 0;
             char path[64];
@@ -353,12 +350,12 @@ int main(int argc, char **argv)
             vi_grab_sub_frame(path);
         }
 
-        int p = poll(&pfd, 1, 0);
-        if (p < 0 && errno != EINTR) { perror("poll"); continue; }
-        if (p <= 0) {
-            drain_venc_ring();
+        int p = poll(&pfd, 1, 250);
+        if (p < 0) {
+            if (errno != EINTR) perror("poll");
             continue;
         }
+        if (p == 0) continue;
 
         struct sockaddr_storage client_addr;
         socklen_t addr_len = sizeof(client_addr);
@@ -367,11 +364,12 @@ int main(int argc, char **argv)
             if (errno != EINTR) perror("accept");
             continue;
         }
-        handle_client(client_fd, &client_addr, addr_len);
+        rtsp_spawn_client(client_fd, &client_addr, addr_len);
     }
 
     printf("[ak_rtsp] shutting down cleanly...\n");
     close(server_fd);
+    rtsp_media_stop();
     recorder_stop();
     recorder_sd_unmount();
     motion_stop();
@@ -387,6 +385,7 @@ int main(int argc, char **argv)
     return 0;
 
 err:
+    rtsp_media_stop();
     recorder_stop();
     motion_stop();
     ntp_stop();

@@ -9,7 +9,9 @@
 #include <stdint.h>
 #include <time.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
@@ -25,6 +27,11 @@
 #include "md5.h"
 #include "recorder.h"
 #include "rtsp.h"
+
+#define MAX_RTSP_CLIENTS   4
+#define MEDIA_VIDEO_SLOTS  32
+#define MEDIA_VIDEO_ARENA  (768 * 1024)
+#define MEDIA_AUDIO_SLOTS  64
 
 /* -------------------------------------------------------------------------
  * Optional RTSP authentication (RFC 2617 Digest MD5 + Basic fallback)
@@ -126,7 +133,6 @@ static bool find_header_ci(const SmolRTSP_HeaderMap *map, const char *key,
     return false;
 }
 
-/* Extract key="val" or key=val from a Digest Authorization parameter list. */
 static int digest_param(const char *src, const char *key, char *out, size_t cap)
 {
     size_t klen = strlen(key);
@@ -233,6 +239,302 @@ static int check_rtsp_auth(const char *auth_str, const char *method,
 }
 
 /* -------------------------------------------------------------------------
+ * Shared media ring (single VENC/audio producer -> recorder + N RTSP clients)
+ * ------------------------------------------------------------------------- */
+typedef struct {
+    uint64_t seq;
+    size_t   off;
+    size_t   len;
+    uint32_t ts_ms;
+    uint8_t  is_kf;
+} vslot_t;
+
+typedef struct {
+    uint64_t seq;
+    size_t   n_samples;
+    int16_t  pcm[AUDIO_PERIOD_SAMPLES];
+} aslot_t;
+
+static pthread_mutex_t g_media_lock     = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t       g_media_tid;
+static volatile int    g_media_run      = 0;
+static volatile int    g_active_clients = 0;
+
+static uint8_t *g_varena      = NULL;
+static size_t   g_vwrite_off  = 0;
+static vslot_t  g_vslots[MEDIA_VIDEO_SLOTS];
+static uint64_t g_vseq        = 1;
+static uint64_t g_voldest_seq = 1;
+
+static aslot_t  g_aslots[MEDIA_AUDIO_SLOTS];
+static uint64_t g_aseq        = 1;
+
+static int ranges_overlap(size_t a0, size_t a1, size_t b0, size_t b1)
+{
+    return a0 < b1 && b0 < a1;
+}
+
+static void media_push_video(const uint8_t *data, size_t len, uint32_t ts_ms, int is_kf)
+{
+    if (!g_varena || len == 0 || len > MEDIA_VIDEO_ARENA) return;
+
+    pthread_mutex_lock(&g_media_lock);
+    size_t off = g_vwrite_off;
+    if (off + len > MEDIA_VIDEO_ARENA) off = 0;
+
+    /* Evict oldest slots whose slot index or byte range would be overwritten */
+    while (g_voldest_seq < g_vseq) {
+        if (g_vseq - g_voldest_seq >= MEDIA_VIDEO_SLOTS) {
+            g_voldest_seq++;
+            continue;
+        }
+        vslot_t *old = &g_vslots[g_voldest_seq % MEDIA_VIDEO_SLOTS];
+        if (ranges_overlap(off, off + len, old->off, old->off + old->len)) {
+            g_voldest_seq++;
+            continue;
+        }
+        break;
+    }
+
+    memcpy(g_varena + off, data, len);
+    vslot_t *s = &g_vslots[g_vseq % MEDIA_VIDEO_SLOTS];
+    s->seq   = g_vseq;
+    s->off   = off;
+    s->len   = len;
+    s->ts_ms = ts_ms;
+    s->is_kf = (uint8_t)(is_kf ? 1 : 0);
+
+    g_vwrite_off = off + len;
+    if (g_vwrite_off >= MEDIA_VIDEO_ARENA) g_vwrite_off = 0;
+    g_vseq++;
+    pthread_mutex_unlock(&g_media_lock);
+}
+
+static void media_push_audio(const int16_t *pcm, size_t n_samples)
+{
+    if (n_samples == 0 || n_samples > AUDIO_PERIOD_SAMPLES) return;
+    pthread_mutex_lock(&g_media_lock);
+    aslot_t *s = &g_aslots[g_aseq % MEDIA_AUDIO_SLOTS];
+    s->seq       = g_aseq;
+    s->n_samples = n_samples;
+    memcpy(s->pcm, pcm, n_samples * sizeof(int16_t));
+    g_aseq++;
+    pthread_mutex_unlock(&g_media_lock);
+}
+
+/* Pick initial video sequence: latest keyframe in ring for instant playback,
+ * or current head (wait for next keyframe) if none is cached. */
+static uint64_t media_pick_start_vseq(bool *wait_kf)
+{
+    pthread_mutex_lock(&g_media_lock);
+    uint64_t start = g_vseq;
+    *wait_kf = true;
+    for (uint64_t q = g_vseq; q > g_voldest_seq; q--) {
+        vslot_t *s = &g_vslots[(q - 1) % MEDIA_VIDEO_SLOTS];
+        if (s->seq == q - 1 && s->is_kf) {
+            start = s->seq;
+            *wait_kf = false;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_media_lock);
+    return start;
+}
+
+static uint64_t media_current_aseq(void)
+{
+    pthread_mutex_lock(&g_media_lock);
+    uint64_t a = g_aseq;
+    pthread_mutex_unlock(&g_media_lock);
+    return a;
+}
+
+/* Returns 1 if a frame was copied into *buf_io (growing it if needed), 0 if none ready. */
+static int media_pop_video(uint64_t *next_seq, bool *wait_kf,
+                           uint8_t **buf_io, size_t *cap_io,
+                           size_t *out_len, uint32_t *out_ts_ms)
+{
+    pthread_mutex_lock(&g_media_lock);
+    if (*next_seq < g_voldest_seq) {
+        *next_seq = g_voldest_seq;
+        *wait_kf = true;
+    }
+
+    while (*next_seq < g_vseq) {
+        vslot_t *s = &g_vslots[*next_seq % MEDIA_VIDEO_SLOTS];
+        if (s->seq != *next_seq) {
+            *next_seq = g_voldest_seq;
+            *wait_kf = true;
+            continue;
+        }
+        if (*wait_kf && !s->is_kf) {
+            (*next_seq)++;
+            continue;
+        }
+        *wait_kf = false;
+        if (s->len > *cap_io) {
+            uint8_t *nb = realloc(*buf_io, s->len);
+            if (!nb) {
+                pthread_mutex_unlock(&g_media_lock);
+                return 0;
+            }
+            *buf_io = nb;
+            *cap_io = s->len;
+        }
+        memcpy(*buf_io, g_varena + s->off, s->len);
+        *out_len   = s->len;
+        *out_ts_ms = s->ts_ms;
+        (*next_seq)++;
+        pthread_mutex_unlock(&g_media_lock);
+        return 1;
+    }
+    pthread_mutex_unlock(&g_media_lock);
+    return 0;
+}
+
+static int media_pop_audio(uint64_t *next_seq, int16_t *out_pcm, size_t *out_samples)
+{
+    pthread_mutex_lock(&g_media_lock);
+    uint64_t oldest = g_aseq > MEDIA_AUDIO_SLOTS ? g_aseq - MEDIA_AUDIO_SLOTS : 1;
+    if (*next_seq < oldest) *next_seq = oldest;
+    if (*next_seq >= g_aseq) {
+        pthread_mutex_unlock(&g_media_lock);
+        return 0;
+    }
+    aslot_t *s = &g_aslots[*next_seq % MEDIA_AUDIO_SLOTS];
+    *out_samples = s->n_samples;
+    memcpy(out_pcm, s->pcm, s->n_samples * sizeof(int16_t));
+    (*next_seq)++;
+    pthread_mutex_unlock(&g_media_lock);
+    return 1;
+}
+
+static void *media_producer_loop(void *arg)
+{
+    (void)arg;
+    int max_len = venc_max_frame_size(ENC_WIDTH, ENC_HEIGHT);
+    int frame_count = 0;
+    uint64_t bitrate_window_start_ms = 0;
+    uint64_t bitrate_window_bytes    = 0;
+    int      bitrate_window_frames   = 0;
+    const uint64_t bitrate_window_target_ms = (uint64_t)(ENC_GOP * 2) * 1000 / ENC_FPS;
+
+    printf("[ak_rtsp] media producer started\n");
+
+    while (g_media_run) {
+        struct venc_stream_req req;
+        memset(&req, 0, sizeof(req));
+        req.chn_id = 0;
+        req.len    = max_len;
+
+        int got_video = 0;
+        if (ioctl(g_chn0_fd, VENC_IOCTL_GET_STREAM, &req) == 0) {
+            got_video = 1;
+            void *data = (char *)g_venc_virt + (req.frame_offset - g_venc_phys);
+            uint64_t ms_ts = (uint64_t)req.ts_hi << 32 | (uint64_t)(uint32_t)req.ts_lo;
+            int is_kf = (req.frame_type_raw == FRAME_TYPE_I);
+
+            if (g_active_clients > 0) {
+                uint32_t rtp_ts = (uint32_t)(ms_ts * 90);
+                if (is_kf || frame_count % 150 == 0)
+                    printf("[ak_rtsp] frame#%d type=%s len=%d ts=%u clients=%d\n",
+                           frame_count,
+                           is_kf ? "I" : req.frame_type_raw == FRAME_TYPE_P ? "P" : "B",
+                           req.len, rtp_ts, g_active_clients);
+                frame_count++;
+
+                if (bitrate_window_start_ms == 0) bitrate_window_start_ms = ms_ts;
+                bitrate_window_bytes += (uint64_t)req.len;
+                bitrate_window_frames++;
+                uint64_t elapsed = ms_ts - bitrate_window_start_ms;
+                if (elapsed >= bitrate_window_target_ms) {
+                    double kbps = (double)(bitrate_window_bytes * 8) / (double)elapsed;
+                    printf("[ak_rtsp] bitrate: %.0f kbps (%d frames, %llu bytes over %llums, ~2 GOPs)\n",
+                           kbps, bitrate_window_frames,
+                           (unsigned long long)bitrate_window_bytes,
+                           (unsigned long long)elapsed);
+                    bitrate_window_start_ms = ms_ts;
+                    bitrate_window_bytes    = 0;
+                    bitrate_window_frames   = 0;
+                }
+            }
+
+            if (recorder_is_active()) {
+                recorder_push_video((const uint8_t *)data, (size_t)req.len,
+                                    (uint32_t)ms_ts, is_kf);
+            }
+            if (g_active_clients > 0) {
+                media_push_video((const uint8_t *)data, (size_t)req.len,
+                                 (uint32_t)ms_ts, is_kf);
+            }
+
+            if (ioctl(g_chn0_fd, VENC_IOCTL_RELEASE_STREAM, &req) < 0)
+                perror("VENC_IOCTL_RELEASE_STREAM");
+        } else if (errno != EAGAIN && errno != EFAULT && errno != EINTR) {
+            perror("VENC_IOCTL_GET_STREAM");
+            usleep(10000);
+        }
+
+        int16_t pcm[AUDIO_PERIOD_SAMPLES];
+        size_t n_samples = 0;
+        int got_audio = 0;
+        for (int i = 0; i < 8; i++) {
+            if (audio_get_frame(pcm, AUDIO_PERIOD_SAMPLES, &n_samples) <= 0) break;
+            got_audio = 1;
+            if (recorder_is_active())
+                recorder_push_audio(pcm, n_samples);
+            if (g_active_clients > 0)
+                media_push_audio(pcm, n_samples);
+        }
+
+        if (!got_video && !got_audio)
+            usleep(2000);
+    }
+
+    printf("[ak_rtsp] media producer stopped\n");
+    return NULL;
+}
+
+int rtsp_media_start(void)
+{
+    if (g_media_run) return 0;
+    g_varena = malloc(MEDIA_VIDEO_ARENA);
+    if (!g_varena) return -1;
+    memset(g_vslots, 0, sizeof(g_vslots));
+    memset(g_aslots, 0, sizeof(g_aslots));
+    g_vwrite_off  = 0;
+    g_vseq        = 1;
+    g_voldest_seq = 1;
+    g_aseq        = 1;
+    g_media_run   = 1;
+    if (pthread_create(&g_media_tid, NULL, media_producer_loop, NULL) != 0) {
+        perror("[ak_rtsp] media pthread_create");
+        free(g_varena);
+        g_varena = NULL;
+        g_media_run = 0;
+        return -1;
+    }
+    return 0;
+}
+
+void rtsp_media_stop(void)
+{
+    if (!g_media_run) return;
+    g_media_run = 0;
+    pthread_join(g_media_tid, NULL);
+    /* Wait briefly for detached client threads to notice !g_media_run */
+    for (int i = 0; i < 30; i++) {
+        pthread_mutex_lock(&g_media_lock);
+        int left = g_active_clients;
+        pthread_mutex_unlock(&g_media_lock);
+        if (left == 0) break;
+        usleep(50000);
+    }
+    free(g_varena);
+    g_varena = NULL;
+}
+
+/* -------------------------------------------------------------------------
  * Client connection context conforming to SmolRTSP_Controller interface
  * ------------------------------------------------------------------------- */
 typedef struct {
@@ -242,32 +544,37 @@ typedef struct {
 
     uint64_t session_id;
     bool is_playing;
+    bool teardown;
 
-    bool is_tcp;
-    uint8_t rtp_channel;
-    uint8_t rtcp_channel;
-
-    int rtp_udp_fd;
-    int rtcp_udp_fd;
-    uint16_t client_rtp_port;
-    uint16_t client_rtcp_port;
+    /* Per-track transport state (video and audio tracked independently so
+     * TCP interleaved RTCP channels don't clobber each other). */
+    bool    video_is_tcp;
+    uint8_t video_rtp_channel;
+    uint8_t video_rtcp_channel;
+    int     rtp_udp_fd;
+    int     rtcp_udp_fd;
 
     SmolRTSP_RtpTransport *rtp_transport;
     SmolRTSP_NalTransport *nal_transport;
 
-    /* Audio track (streamid=1). Plain RTP, no NAL wrapping — payload is raw
-     * L16 samples. NULL until SETUP is called for the audio URI; audio
-     * frames are only sent once this is non-NULL. Separate UDP fds from the
-     * video track since each track gets its own client_port pair. */
+    bool    audio_is_tcp;
+    uint8_t audio_rtp_channel;
+    uint8_t audio_rtcp_channel;
+    int     audio_rtp_udp_fd;
+    int     audio_rtcp_udp_fd;
     SmolRTSP_RtpTransport *audio_rtp_transport;
-    int audio_rtp_udp_fd;
-    int audio_rtcp_udp_fd;
 
-    /* time(NULL) value of the next scheduled RTCP Sender Report — see
-     * send_rtcp_reports() below. 0 means "not yet scheduled". */
+    /* Per-client stream cursors and audio RTP timestamp */
+    uint64_t next_vseq;
+    bool     wait_kf;
+    uint64_t next_aseq;
+    uint32_t audio_rtp_ts;
+    bool     audio_rtp_ts_init;
+
+    /* Next scheduled RTCP Sender Report (CLOCK_MONOTONIC seconds) */
     time_t next_rtcp_sr_sec;
 
-    /* Per-connection Digest authentication nonce. */
+    /* Per-connection Digest authentication nonce */
     char auth_nonce[33];
 } Client;
 
@@ -280,25 +587,23 @@ static void Client_drop(VSelf) {
     } else if (self->rtp_transport) {
         VTABLE(SmolRTSP_RtpTransport, SmolRTSP_Droppable).drop(self->rtp_transport);
     }
-    if (self->rtp_udp_fd >= 0) close(self->rtp_udp_fd);
+    /* Note: smolrtsp_transport_udp takes ownership of the RTP UDP fd and
+     * closes it in drop(); only close RTCP UDP fds (and RTP fd if transport
+     * was never constructed). */
     if (self->rtcp_udp_fd >= 0) close(self->rtcp_udp_fd);
 
     if (self->audio_rtp_transport)
         VTABLE(SmolRTSP_RtpTransport, SmolRTSP_Droppable).drop(self->audio_rtp_transport);
-    if (self->audio_rtp_udp_fd >= 0) close(self->audio_rtp_udp_fd);
     if (self->audio_rtcp_udp_fd >= 0) close(self->audio_rtcp_udp_fd);
 }
 
 impl(SmolRTSP_Droppable, Client);
 
-/* Generic per-track transport setup (used for both the video and audio
- * tracks — see setup_video_transport()/setup_audio_transport() below).
- * Creates the RtpTransport and its UDP fds (for UDP) but does NOT wrap it
- * in a NalTransport — that's video-specific and done by the caller. */
 static int setup_rtp_transport(Client *self, SmolRTSP_Context *ctx, const SmolRTSP_Request *req,
                                 uint8_t payload_ty, uint32_t clock_rate,
                                 SmolRTSP_RtpTransport **out_transport,
-                                int *out_rtp_fd, int *out_rtcp_fd) {
+                                int *out_rtp_fd, int *out_rtcp_fd,
+                                bool *out_is_tcp, uint8_t *out_rtp_ch, uint8_t *out_rtcp_ch) {
     CharSlice99 transport_val;
     if (!SmolRTSP_HeaderMap_find(&req->header_map, SMOLRTSP_HEADER_TRANSPORT, &transport_val)) {
         smolrtsp_respond(ctx, SMOLRTSP_STATUS_BAD_REQUEST, "Transport not present");
@@ -313,9 +618,9 @@ static int setup_rtp_transport(Client *self, SmolRTSP_Context *ctx, const SmolRT
 
     if (config.lower == SmolRTSP_LowerTransport_TCP) {
         ifLet(config.interleaved, SmolRTSP_ChannelPair_Some, interleaved) {
-            self->is_tcp = true;
-            self->rtp_channel = interleaved->rtp_channel;
-            self->rtcp_channel = interleaved->rtcp_channel;
+            *out_is_tcp  = true;
+            *out_rtp_ch  = interleaved->rtp_channel;
+            *out_rtcp_ch = interleaved->rtcp_channel;
 
             printf("[ak_rtsp] Transport: TCP interleaved (RTP ch %d, RTCP ch %d)\n",
                    (int)interleaved->rtp_channel, (int)interleaved->rtcp_channel);
@@ -334,9 +639,7 @@ static int setup_rtp_transport(Client *self, SmolRTSP_Context *ctx, const SmolRT
         return -1;
     } else {
         ifLet(config.client_port, SmolRTSP_PortPair_Some, client_port) {
-            self->is_tcp = false;
-            self->client_rtp_port = client_port->rtp_port;
-            self->client_rtcp_port = client_port->rtcp_port;
+            *out_is_tcp = false;
 
             char ip_str[64] = "unknown";
             if (self->addr.ss_family == AF_INET) {
@@ -385,17 +688,35 @@ static int setup_rtp_transport(Client *self, SmolRTSP_Context *ctx, const SmolRT
 }
 
 static int setup_video_transport(Client *self, SmolRTSP_Context *ctx, const SmolRTSP_Request *req) {
+    if (self->nal_transport) {
+        VTABLE(SmolRTSP_NalTransport, SmolRTSP_Droppable).drop(self->nal_transport);
+        self->nal_transport = NULL;
+        self->rtp_transport = NULL;
+    } else if (self->rtp_transport) {
+        VTABLE(SmolRTSP_RtpTransport, SmolRTSP_Droppable).drop(self->rtp_transport);
+        self->rtp_transport = NULL;
+    }
+    if (self->rtcp_udp_fd >= 0) { close(self->rtcp_udp_fd); self->rtcp_udp_fd = -1; }
+    self->rtp_udp_fd = -1;
     if (setup_rtp_transport(self, ctx, req, 96, 90000,
-                             &self->rtp_transport, &self->rtp_udp_fd, &self->rtcp_udp_fd) < 0)
+                             &self->rtp_transport, &self->rtp_udp_fd, &self->rtcp_udp_fd,
+                             &self->video_is_tcp, &self->video_rtp_channel, &self->video_rtcp_channel) < 0)
         return -1;
     self->nal_transport = SmolRTSP_NalTransport_new(self->rtp_transport);
     return 0;
 }
 
 static int setup_audio_transport(Client *self, SmolRTSP_Context *ctx, const SmolRTSP_Request *req) {
+    if (self->audio_rtp_transport) {
+        VTABLE(SmolRTSP_RtpTransport, SmolRTSP_Droppable).drop(self->audio_rtp_transport);
+        self->audio_rtp_transport = NULL;
+    }
+    if (self->audio_rtcp_udp_fd >= 0) { close(self->audio_rtcp_udp_fd); self->audio_rtcp_udp_fd = -1; }
+    self->audio_rtp_udp_fd = -1;
     return setup_rtp_transport(self, ctx, req, 97, AUDIO_SAMPLE_RATE,
                                 &self->audio_rtp_transport,
-                                &self->audio_rtp_udp_fd, &self->audio_rtcp_udp_fd);
+                                &self->audio_rtp_udp_fd, &self->audio_rtcp_udp_fd,
+                                &self->audio_is_tcp, &self->audio_rtp_channel, &self->audio_rtcp_channel);
 }
 
 static void Client_options(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request *req) {
@@ -409,11 +730,6 @@ static void Client_describe(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request
     VSELF(Client);
     (void)self; (void)req;
     char sdp_buf[768];
-    /* Audio track uses payload type 97 with L16 (linear PCM): anyka_ipc's own
-     * capture stream is raw 8kHz/mono/16-bit, not G.711, so RFC 3551 L16
-     * needs no fmtp at all. PT 97 (dynamic) matches the convention anyka_ipc's
-     * own RTSP SDP builder uses for all of its audio codec options ("Session 3"
-     * correction), even though it's not required for L16 specifically. */
     snprintf(sdp_buf, sizeof(sdp_buf),
         "v=0\r\n"
         "o=- %llu %llu IN IP4 0.0.0.0\r\n"
@@ -439,9 +755,6 @@ static void Client_describe(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request
 static void Client_setup(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request *req) {
     VSELF(Client);
 
-    /* Which track this SETUP is for is carried in the request URI, matching
-     * the "a=control:streamid=N" values handed out in Client_describe above
-     * (clients build the SETUP URI as <base>/<control-value>). */
     const char *uri = CharSlice99_alloca_c_str(req->start_line.uri);
     bool is_audio = strstr(uri, "streamid=1") != NULL;
 
@@ -451,8 +764,6 @@ static void Client_setup(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request *r
         if (setup_video_transport(self, ctx, req) < 0) return;
     }
 
-    /* Session ID must stay the same across both tracks' SETUP calls within
-     * one session — only generate it once. */
     if (self->session_id == 0) self->session_id = (uint64_t)rand();
     smolrtsp_header(ctx, SMOLRTSP_HEADER_SESSION, "%llu", (unsigned long long)self->session_id);
     smolrtsp_respond_ok(ctx);
@@ -461,6 +772,8 @@ static void Client_setup(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request *r
 static void Client_play(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request *req) {
     VSELF(Client);
     (void)req;
+    self->next_vseq  = media_pick_start_vseq(&self->wait_kf);
+    self->next_aseq  = media_current_aseq();
     self->is_playing = true;
     smolrtsp_header(ctx, SMOLRTSP_HEADER_RANGE, "npt=now-");
     smolrtsp_respond_ok(ctx);
@@ -470,6 +783,7 @@ static void Client_teardown(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request
     VSELF(Client);
     (void)req;
     self->is_playing = false;
+    self->teardown   = true;
     smolrtsp_respond_ok(ctx);
 }
 
@@ -482,7 +796,6 @@ static void Client_unknown(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request 
 static SmolRTSP_ControlFlow Client_before(VSelf, SmolRTSP_Context *ctx,
                                            const SmolRTSP_Request *req) {
     VSELF(Client);
-    (void)self;
     const char *method = CharSlice99_alloca_c_str(req->start_line.method);
     printf("[ak_rtsp] %s %s CSeq=%u\n",
            method,
@@ -518,16 +831,12 @@ static void Client_after(VSelf, ssize_t ret, SmolRTSP_Context *ctx,
 impl(SmolRTSP_Controller, Client);
 
 /* -------------------------------------------------------------------------
- * H.264 frame packetization
- *
- * Walks Annex-B start codes, wraps each NALU in SmolRTSP_NalUnit, sets the
- * marker bit on the last VCL NALU of each access unit, and hands it to
- * SmolRTSP_NalTransport_send_packet for FU-A fragmentation if needed.
- * Timestamps: VENC gives milliseconds → multiply by 90 for 90 kHz RTP clock.
+ * Per-client H.264 / L16 / RTCP transmission
  * ------------------------------------------------------------------------- */
-static void send_frame_nalus(Client *client, uint8_t *data, size_t len,
-                              uint32_t timestamp)
+static int send_frame_nalus(Client *client, uint8_t *data, size_t len,
+                            uint32_t timestamp)
 {
+    if (!client->nal_transport) return 0;
     size_t i = 0;
     while (i + 3 < len) {
         size_t start_code_len = 0;
@@ -562,211 +871,75 @@ static void send_frame_nalus(Client *client, uint8_t *data, size_t len,
                 if (SmolRTSP_NalTransport_send_packet(
                         client->nal_transport,
                         SmolRTSP_RtpTimestamp_Raw(timestamp),
-                        is_vcl, nalu) == -1)
+                        is_vcl, nalu) == -1) {
                     perror("send RTP/NAL");
+                    return -1;
+                }
             }
             i = next_nalu_start;
         } else {
             i++;
         }
     }
+    return 0;
 }
 
-/* Drain any frames queued in the VENC ring without sending them.
- * Called while waiting for a client in accept() so the ring doesn't wrap
- * and the next client gets a fresh stream starting near an I-frame. */
-void drain_venc_ring(void)
+static int send_audio_frames(Client *client)
 {
-    struct venc_stream_req req;
-    memset(&req, 0, sizeof(req));
-    req.chn_id = 0;
-    req.len    = venc_max_frame_size(ENC_WIDTH, ENC_HEIGHT);
+    if (!client->audio_rtp_transport) return 0;
 
-    if (ioctl(g_chn0_fd, VENC_IOCTL_GET_STREAM, &req) == 0) {
-        if (recorder_is_active()) {
-            void *data = (char *)g_venc_virt + (req.frame_offset - g_venc_phys);
-            uint64_t ms_ts = (uint64_t)req.ts_hi << 32 | (uint64_t)(uint32_t)req.ts_lo;
-            recorder_push_video((const uint8_t *)data, (size_t)req.len,
-                                (uint32_t)ms_ts, req.frame_type_raw == FRAME_TYPE_I);
-        }
-        ioctl(g_chn0_fd, VENC_IOCTL_RELEASE_STREAM, &req);
-    } else if (errno == EAGAIN || errno == EINTR) {
-        usleep(2000);
-    }
+    int16_t  pcm[AUDIO_PERIOD_SAMPLES];
+    uint16_t net_pcm[AUDIO_PERIOD_SAMPLES];
+    size_t   n_samples = 0;
+    int      sent = 0;
 
-    if (recorder_is_active()) {
-        int16_t pcm[AUDIO_PERIOD_SAMPLES];
-        size_t n_samples = 0;
-        for (int i = 0; i < 8; i++) {
-            if (audio_get_frame(pcm, AUDIO_PERIOD_SAMPLES, &n_samples) <= 0) break;
-            recorder_push_audio(pcm, n_samples);
+    while (sent < 8 && media_pop_audio(&client->next_aseq, pcm, &n_samples)) {
+        for (size_t i = 0; i < n_samples; i++)
+            net_pcm[i] = htons((uint16_t)pcm[i]);
+
+        if (!client->audio_rtp_ts_init) {
+            client->audio_rtp_ts = (uint32_t)rand();
+            client->audio_rtp_ts_init = true;
         }
+
+        U8Slice99 payload = U8Slice99_new((uint8_t *)net_pcm, n_samples * sizeof(uint16_t));
+        if (SmolRTSP_RtpTransport_send_packet(
+                client->audio_rtp_transport, SmolRTSP_RtpTimestamp_Raw(client->audio_rtp_ts),
+                true, U8Slice99_empty(), payload) == -1) {
+            perror("send RTP/audio");
+            return -1;
+        }
+
+        client->audio_rtp_ts += (uint32_t)n_samples;
+        sent++;
     }
+    return sent;
 }
 
-static int send_video_frame(Client *client)
+#define RTCP_SR_INTERVAL_SEC 5
+
+static int send_all(int fd, const void *buf, size_t len)
 {
-    struct venc_stream_req req;
-    int max_len = venc_max_frame_size(ENC_WIDTH, ENC_HEIGHT);
-
-    memset(&req, 0, sizeof(req));
-    req.chn_id = 0;
-    req.len    = max_len;
-
-    if (ioctl(g_chn0_fd, VENC_IOCTL_GET_STREAM, &req) < 0) {
-        if (errno == EAGAIN || errno == EFAULT || errno == EINTR) {
-            usleep(2000);
-            return 0;
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0) {
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            return -1;
         }
-        /* Unexpected error — drop this client, encoder keeps running */
-        perror("VENC_IOCTL_GET_STREAM");
-        fprintf(stderr, "[ak_rtsp] GET_STREAM errno=%d, dropping client\n", errno);
-        return -1;
-    }
-
-    void *data = (char *)g_venc_virt + (req.frame_offset - g_venc_phys);
-    uint64_t ms_ts = (uint64_t)req.ts_hi << 32 | (uint64_t)(uint32_t)req.ts_lo;
-    uint32_t rtp_ts = (uint32_t)(ms_ts * 90);
-
-    static int frame_count = 0;
-    /* Always log I-frames; log a heartbeat every ~10s (150 frames at 15fps) */
-    if (req.frame_type_raw == FRAME_TYPE_I || frame_count % 150 == 0)
-        printf("[ak_rtsp] frame#%d type=%s len=%d ts=%u\n",
-               frame_count,
-               req.frame_type_raw == FRAME_TYPE_I ? "I" :
-               req.frame_type_raw == FRAME_TYPE_P ? "P" : "B",
-               req.len, rtp_ts);
-    frame_count++;
-
-    /* Live active-bitrate log — accumulates encoded bytes over a window
-     * using the encoder's own ms_ts (not wall-clock time, so it stays
-     * accurate even if the process stalls briefly for some other reason).
-     *
-     * Window length is 2 full GOPs, not a flat 1s: with VBR+ rate control
-     * on a static/low-motion scene, I-frames are far larger than P-frames
-     * (confirmed on hardware: ~134KB I-frame vs. ~7-9KB P-frames on an
-     * unchanging scene) and a 1s window doesn't line up with the 2s GOP
-     * cycle at ENC_GOP=30/ENC_FPS=15 — so a plain 1s average alternated
-     * between an ~1850kbps "I-frame window" and an ~520kbps "P-frame-only
-     * window", both individually correct but neither representative of the
-     * actual sustained rate, and both looking alarmingly far from the
-     * 1536kbps target ceiling on their own. Averaging over 2 full GOPs
-     * guarantees at least one I-frame lands in every window, so the
-     * reported number reflects the real blended rate the target ceiling is
-     * actually meant to bound. */
-    static uint64_t bitrate_window_start_ms = 0;
-    static uint64_t bitrate_window_bytes    = 0;
-    static int      bitrate_window_frames   = 0;
-    const uint64_t bitrate_window_target_ms = (uint64_t)(ENC_GOP * 2) * 1000 / ENC_FPS;
-    if (bitrate_window_start_ms == 0) bitrate_window_start_ms = ms_ts;
-    bitrate_window_bytes += (uint64_t)req.len;
-    bitrate_window_frames++;
-    uint64_t window_elapsed_ms = ms_ts - bitrate_window_start_ms;
-    if (window_elapsed_ms >= bitrate_window_target_ms) {
-        double kbps = (double)(bitrate_window_bytes * 8) / (double)window_elapsed_ms;
-        printf("[ak_rtsp] bitrate: %.0f kbps (%d frames, %llu bytes over %llums, ~2 GOPs)\n",
-               kbps, bitrate_window_frames,
-               (unsigned long long)bitrate_window_bytes,
-               (unsigned long long)window_elapsed_ms);
-        bitrate_window_start_ms = ms_ts;
-        bitrate_window_bytes    = 0;
-        bitrate_window_frames   = 0;
-    }
-
-    if (recorder_is_active()) {
-        recorder_push_video((const uint8_t *)data, (size_t)req.len,
-                            (uint32_t)ms_ts, req.frame_type_raw == FRAME_TYPE_I);
-    }
-
-    send_frame_nalus(client, (uint8_t *)data, req.len, rtp_ts);
-
-    if (ioctl(g_chn0_fd, VENC_IOCTL_RELEASE_STREAM, &req) < 0) {
-        perror("VENC_IOCTL_RELEASE_STREAM");
-        return -1;
+        p += n;
+        len -= (size_t)n;
     }
     return 0;
 }
 
-/* -------------------------------------------------------------------------
- * Audio: drain whatever periods audio.c's capture thread has ready and send
- * them as plain RTP (no NAL framing — this isn't H.264).
- *
- * Timestamp: a running sample counter (RFC 3551's intended scheme for a
- * fixed-rate PCM stream like L16), NOT wall-clock time. Originally used
- * SmolRTSP_RtpTimestamp_SysClockUs(clock_gettime(CLOCK_MONOTONIC)), which
- * hardware-confirmed broke badly: CLOCK_MONOTONIC is time-since-boot, while
- * the video track's timestamp (rtsp.c's send_video_frame, ms_ts*90) comes
- * from the VENC hardware encoder's own internal clock, which resets near
- * zero when the encoder channel initializes — a totally different epoch.
- * Whatever gap exists between "camera booted" and "ak_rtsp started the VENC
- * channel" (30-40s observed) showed up directly as a matching offset
- * between the two tracks' first timestamps, which broke VLC's initial A/V
- * sync badly (~34s stream-buffering stall, then large "buffer too late"
- * drops). A monotonically-incrementing sample count has no wall-clock
- * dependency at all and matches the actual data rate exactly, avoiding this
- * whole class of bug. Starts from a random 32-bit value per RFC 3550 §5.1
- * (receivers must not assume a stream's initial timestamp is 0). RFC 3551
- * L16 payload must be network (big-endian) byte order; our samples are
- * native (little-endian on ARM), so each sample is byte-swapped before
- * sending. */
-static void send_audio_frame(Client *client)
+static int send_one_rtcp_sr(Client *client, SmolRTSP_RtpTransport *transport,
+                            bool is_tcp, uint8_t rtcp_ch, int rtcp_fd)
 {
-    int rec = recorder_is_active();
-    if (!client->audio_rtp_transport && !rec) return;
-
-    static int16_t pcm[AUDIO_PERIOD_SAMPLES];
-    size_t n_samples = 0;
-    int got = audio_get_frame(pcm, AUDIO_PERIOD_SAMPLES, &n_samples);
-    if (got <= 0) return; /* 0 = nothing new yet, -1 = audio not running */
-
-    if (rec) recorder_push_audio(pcm, n_samples);
-    if (!client->audio_rtp_transport) return;
-
-    static uint16_t net_pcm[AUDIO_PERIOD_SAMPLES];
-    for (size_t i = 0; i < n_samples; i++)
-        net_pcm[i] = htons((uint16_t)pcm[i]);
-
-    static uint32_t audio_rtp_ts = 0;
-    static bool     audio_rtp_ts_init = false;
-    if (!audio_rtp_ts_init) {
-        audio_rtp_ts = (uint32_t)rand();
-        audio_rtp_ts_init = true;
-    }
-
-    U8Slice99 payload = U8Slice99_new((uint8_t *)net_pcm, n_samples * sizeof(uint16_t));
-    if (SmolRTSP_RtpTransport_send_packet(
-            client->audio_rtp_transport, SmolRTSP_RtpTimestamp_Raw(audio_rtp_ts),
-            true, U8Slice99_empty(), payload) == -1)
-        perror("send RTP/audio");
-
-    audio_rtp_ts += (uint32_t)n_samples;
-}
-
-/* -------------------------------------------------------------------------
- * RTCP Sender Reports.
- *
- * Added to fix a VLC(/live555)-specific bug: without ANY RTCP SR at all
- * (this server previously opened RTCP sockets but never sent anything on
- * them), VLC's audio track eventually hit a hard "Timestamp conversion
- * failed" error and dropped audio permanently for the rest of the session
- * — video was unaffected. ffplay played the identical stream with no
- * dropout, confirming the wire data itself was correct and the receiver
- * just had no RTP-timestamp-to-wallclock mapping to fall back on once its
- * own internal clock model drifted.
- * An SR gives a receiver exactly that mapping (an (NTP time, RTP
- * timestamp) pair) so it can correct for drift indefinitely instead of
- * eventually giving up. UDP-transport only for now — TCP-interleaved RTCP
- * would need to write framed bytes over the RTSP TCP connection instead of
- * a separate socket; not implemented since this project only exercises UDP
- * transport in practice. */
-#define RTCP_SR_INTERVAL_SEC 5
-
-static void send_one_rtcp_sr(SmolRTSP_RtpTransport *transport, int rtcp_fd) {
-    if (!transport || rtcp_fd < 0) return;
+    if (!transport) return 0;
 
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    /* Unix epoch (1970) -> NTP epoch (1900): RFC 3550 §4. */
     uint32_t ntp_sec  = (uint32_t)ts.tv_sec + 2208988800u;
     uint32_t ntp_frac = (uint32_t)(((uint64_t)ts.tv_nsec << 32) / 1000000000ull);
 
@@ -781,44 +954,88 @@ static void send_one_rtcp_sr(SmolRTSP_RtpTransport *transport, int rtcp_fd) {
         .octet_count = htonl(SmolRTSP_RtpTransport_octet_count(transport)),
     };
 
-    uint8_t buf[SMOLRTSP_RTCP_SR_SIZE_BASE];
-    if (write(rtcp_fd, SmolRTSP_RtcpSr_serialize(sr, buf), sizeof(buf)) < 0)
-        perror("send RTCP SR");
+    if (is_tcp) {
+        uint8_t frame[4 + SMOLRTSP_RTCP_SR_SIZE_BASE];
+        frame[0] = '$';
+        frame[1] = rtcp_ch;
+        frame[2] = (uint8_t)(SMOLRTSP_RTCP_SR_SIZE_BASE >> 8);
+        frame[3] = (uint8_t)(SMOLRTSP_RTCP_SR_SIZE_BASE & 0xFF);
+        uint8_t *ser = SmolRTSP_RtcpSr_serialize(sr, frame + 4);
+        (void)ser;
+        if (send_all(client->socket_fd, frame, sizeof(frame)) < 0) {
+            perror("send TCP RTCP SR");
+            return -1;
+        }
+    } else if (rtcp_fd >= 0) {
+        uint8_t buf[SMOLRTSP_RTCP_SR_SIZE_BASE];
+        if (write(rtcp_fd, SmolRTSP_RtcpSr_serialize(sr, buf), sizeof(buf)) < 0)
+            perror("send UDP RTCP SR");
+    }
+    return 0;
 }
 
-/* Sends an SR for every track that's been SETUP, at most once every
- * RTCP_SR_INTERVAL_SEC seconds. Called once per client-loop iteration —
- * cheap to call every time since it no-ops between intervals. */
-static void send_rtcp_reports(Client *client) {
-    time_t now = time(NULL);
-    if (now < client->next_rtcp_sr_sec) return;
-    client->next_rtcp_sr_sec = now + RTCP_SR_INTERVAL_SEC;
+static int send_rtcp_reports(Client *client)
+{
+    struct timespec mono;
+    clock_gettime(CLOCK_MONOTONIC, &mono);
+    if (mono.tv_sec < client->next_rtcp_sr_sec) return 0;
+    client->next_rtcp_sr_sec = mono.tv_sec + RTCP_SR_INTERVAL_SEC;
 
-    send_one_rtcp_sr(client->rtp_transport, client->rtcp_udp_fd);
-    send_one_rtcp_sr(client->audio_rtp_transport, client->audio_rtcp_udp_fd);
+    if (send_one_rtcp_sr(client, client->rtp_transport,
+                         client->video_is_tcp, client->video_rtcp_channel,
+                         client->rtcp_udp_fd) < 0)
+        return -1;
+    if (send_one_rtcp_sr(client, client->audio_rtp_transport,
+                         client->audio_is_tcp, client->audio_rtcp_channel,
+                         client->audio_rtcp_udp_fd) < 0)
+        return -1;
+    return 0;
 }
 
 /* -------------------------------------------------------------------------
- * Client connection loop
- *
- * Uses poll() for incoming RTSP commands; the client socket remains blocking for writes:
- *   timeout = 0   when is_playing (check for commands, then immediately send)
- *   timeout = 5000 ms when idle (block until a request arrives)
+ * Per-client thread
  * ------------------------------------------------------------------------- */
-void handle_client(int client_fd, struct sockaddr_storage *client_addr,
-                   socklen_t addr_len)
+typedef struct {
+    int client_fd;
+    struct sockaddr_storage addr;
+    socklen_t addr_len;
+} client_arg_t;
+
+/* Strip interleaved RTCP/RTP binary packets ($<ch><len><data>) that TCP
+ * clients may send on the RTSP control socket before feeding SmolRTSP. */
+static size_t strip_interleaved_packets(char *buf, size_t buf_len)
 {
+    while (buf_len >= 4 && buf[0] == '$') {
+        uint16_t plen = (uint16_t)(((uint8_t)buf[2] << 8) | (uint8_t)buf[3]);
+        size_t total = 4u + (size_t)plen;
+        if (buf_len < total) break;
+        memmove(buf, buf + total, buf_len - total);
+        buf_len -= total;
+    }
+    return buf_len;
+}
+
+static void *client_thread(void *arg)
+{
+    client_arg_t *ca = (client_arg_t *)arg;
+    int client_fd = ca->client_fd;
+
+    struct timeval tv = { 5, 0 };
+    setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    int one = 1;
+    setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 
     Client client;
     memset(&client, 0, sizeof(client));
     client.socket_fd = client_fd;
-    memcpy(&client.addr, client_addr, addr_len);
-    client.addr_len = addr_len;
+    memcpy(&client.addr, &ca->addr, ca->addr_len);
+    client.addr_len = ca->addr_len;
     client.rtp_udp_fd = -1;
     client.rtcp_udp_fd = -1;
     client.audio_rtp_udp_fd = -1;
     client.audio_rtcp_udp_fd = -1;
     gen_nonce_hex(client.auth_nonce);
+    free(ca);
 
     SmolRTSP_Controller controller = DYN(Client, SmolRTSP_Controller, &client);
     SmolRTSP_Writer writer = smolrtsp_fd_writer(&client_fd);
@@ -826,13 +1043,22 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
     char buf[4096];
     size_t buf_len = 0;
 
-    printf("[ak_rtsp] Client connected\n");
+    uint8_t *vbuf = NULL;
+    size_t   vcap = 0;
 
-    while (client_fd >= 0) {
+    struct timespec mono_start;
+    clock_gettime(CLOCK_MONOTONIC, &mono_start);
+    time_t last_rx_sec = mono_start.tv_sec;
+
+    printf("[ak_rtsp] Client connected (active=%d)\n", g_active_clients);
+
+    while (g_media_run && !client.teardown) {
+        int timeout_ms = client.is_playing ? 0 : 250;
+
         struct pollfd pfd;
         pfd.fd = client_fd;
         pfd.events = POLLIN;
-        int poll_ret = poll(&pfd, 1, client.is_playing ? 0 : (recorder_is_active() ? 20 : 5000));
+        int poll_ret = poll(&pfd, 1, timeout_ms);
 
         if (poll_ret < 0) {
             if (errno == EINTR) continue;
@@ -843,42 +1069,49 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
         if (poll_ret > 0) {
             ssize_t n = recv(client_fd, buf + buf_len, sizeof(buf) - buf_len - 1, 0);
             if (n < 0) {
-                if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    perror("recv"); break;
+                if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                    perror("recv");
+                    break;
                 }
             } else if (n == 0) {
                 printf("[ak_rtsp] Client disconnected\n");
                 break;
             } else {
-                buf_len += n;
+                struct timespec m;
+                clock_gettime(CLOCK_MONOTONIC, &m);
+                last_rx_sec = m.tv_sec;
+                buf_len += (size_t)n;
+                buf_len = strip_interleaved_packets(buf, buf_len);
                 buf[buf_len] = '\0';
 
-                SmolRTSP_Request req = SmolRTSP_Request_uninit();
-                CharSlice99 input = CharSlice99_new(buf, buf_len);
-                SmolRTSP_ParseResult res = SmolRTSP_Request_parse(&req, input);
+                while (buf_len > 0 && buf[0] != '$') {
+                    SmolRTSP_Request req = SmolRTSP_Request_uninit();
+                    CharSlice99 input = CharSlice99_new(buf, buf_len);
+                    SmolRTSP_ParseResult res = SmolRTSP_Request_parse(&req, input);
 
-                bool should_consume = false;
-                size_t bytes_to_consume = 0;
+                    bool should_consume = false;
+                    size_t bytes_to_consume = 0;
 
-                match(res) {
-                    of(SmolRTSP_ParseResult_Success, status) {
-                        match(*status) {
-                            of(SmolRTSP_ParseStatus_Complete, offset) {
-                                should_consume = true;
-                                bytes_to_consume = *offset;
+                    match(res) {
+                        of(SmolRTSP_ParseResult_Success, status) {
+                            match(*status) {
+                                of(SmolRTSP_ParseStatus_Complete, offset) {
+                                    should_consume = true;
+                                    bytes_to_consume = *offset;
+                                }
+                                otherwise {}
                             }
-                            otherwise {}
+                        }
+                        of(SmolRTSP_ParseResult_Failure, err) {
+                            (void)err;
+                            printf("[ak_rtsp] Request parse failed (%zu bytes buffered)\n",
+                                   buf_len);
+                            buf_len = 0;
                         }
                     }
-                    of(SmolRTSP_ParseResult_Failure, err) {
-                        (void)err;
-                        printf("[ak_rtsp] Request parse failed (%zu bytes buffered)\n",
-                               buf_len);
-                        buf_len = 0;
-                    }
-                }
 
-                if (should_consume) {
+                    if (!should_consume) break;
+
                     smolrtsp_dispatch(writer, controller, &req);
                     if (bytes_to_consume < buf_len) {
                         memmove(buf, buf + bytes_to_consume, buf_len - bytes_to_consume);
@@ -886,23 +1119,104 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
                     } else {
                         buf_len = 0;
                     }
+                    buf_len = strip_interleaved_packets(buf, buf_len);
+                    buf[buf_len] = '\0';
                 }
+            }
+        } else if (!client.is_playing) {
+            struct timespec m;
+            clock_gettime(CLOCK_MONOTONIC, &m);
+            if (m.tv_sec - last_rx_sec >= 30) {
+                printf("[ak_rtsp] Idle client timed out\n");
+                break;
             }
         }
 
         if (client.is_playing) {
-            if (send_video_frame(&client) < 0) {
-                printf("[ak_rtsp] Error sending frame, closing\n");
+            size_t   vlen  = 0;
+            uint32_t ts_ms = 0;
+            int sent_any = 0;
+
+            if (media_pop_video(&client.next_vseq, &client.wait_kf,
+                                &vbuf, &vcap, &vlen, &ts_ms)) {
+                uint32_t rtp_ts = (uint32_t)((uint64_t)ts_ms * 90u);
+                if (send_frame_nalus(&client, vbuf, vlen, rtp_ts) < 0) {
+                    printf("[ak_rtsp] Video send error, closing client\n");
+                    break;
+                }
+                sent_any = 1;
+            }
+
+            int aud = send_audio_frames(&client);
+            if (aud < 0) {
+                printf("[ak_rtsp] Audio send error, closing client\n");
                 break;
             }
-            send_audio_frame(&client); /* no-op until the audio track is SETUP */
-            send_rtcp_reports(&client); /* no-op for tracks not yet SETUP, or off-interval */
-        } else {
-            drain_venc_ring();
+            if (aud > 0) sent_any = 1;
+
+            if (send_rtcp_reports(&client) < 0) {
+                printf("[ak_rtsp] RTCP send error, closing client\n");
+                break;
+            }
+
+            if (!sent_any) {
+                /* Wait briefly for incoming RTSP commands or next frame */
+                poll(&pfd, 1, 10);
+            }
         }
     }
 
+    free(vbuf);
     VCALL(DYN(Client, SmolRTSP_Droppable, &client), drop);
     close(client_fd);
-    printf("[ak_rtsp] Client connection closed\n");
+
+    pthread_mutex_lock(&g_media_lock);
+    g_active_clients--;
+    int left = g_active_clients;
+    pthread_mutex_unlock(&g_media_lock);
+    printf("[ak_rtsp] Client connection closed (active=%d)\n", left);
+    return NULL;
+}
+
+int rtsp_spawn_client(int client_fd, const struct sockaddr_storage *client_addr,
+                      socklen_t addr_len)
+{
+    pthread_mutex_lock(&g_media_lock);
+    if (g_active_clients >= MAX_RTSP_CLIENTS) {
+        pthread_mutex_unlock(&g_media_lock);
+        printf("[ak_rtsp] Max clients (%d) reached, rejecting connection\n", MAX_RTSP_CLIENTS);
+        close(client_fd);
+        return -1;
+    }
+    g_active_clients++;
+    pthread_mutex_unlock(&g_media_lock);
+
+    client_arg_t *ca = malloc(sizeof(*ca));
+    if (!ca) {
+        pthread_mutex_lock(&g_media_lock);
+        g_active_clients--;
+        pthread_mutex_unlock(&g_media_lock);
+        close(client_fd);
+        return -1;
+    }
+    ca->client_fd = client_fd;
+    memcpy(&ca->addr, client_addr, addr_len);
+    ca->addr_len = addr_len;
+
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 128 * 1024);
+    int rc = pthread_create(&tid, &attr, client_thread, ca);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        free(ca);
+        pthread_mutex_lock(&g_media_lock);
+        g_active_clients--;
+        pthread_mutex_unlock(&g_media_lock);
+        close(client_fd);
+        return -1;
+    }
+    return 0;
 }
