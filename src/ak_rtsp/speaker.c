@@ -43,12 +43,6 @@ static volatile unsigned g_generation = 0;               /* bumps on STOP to abo
 
 static long long now_ms(void) { return leo_mono_ms(); }
 
-static void gpio_write(const char *path, const char *val)
-{
-    int fd = open(path, O_WRONLY); if (fd < 0) return;
-    (void)!write(fd, val, strlen(val)); close(fd);
-}
-
 extern int audio_speaker_amp(int on);
 static void amp_set(int on)
 {

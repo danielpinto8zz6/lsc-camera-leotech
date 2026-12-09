@@ -173,10 +173,6 @@ static void close_devices(void)
  *
  * Init sequence:
  *   venc_reset_stale_channel  — clear any state left by a killed anyka_ipc
- *   open_devices              — open all /dev/* nodes
- *   isp_load_sensor_conf      — program GC20C3 I2C registers
- *   isp_pipeline_init         — program 24 ISP image-pipeline modules
- *   venc_reset_stale_channel  — clear any state left by a killed anyka_ipc
  *   open_isp_vi_devices       — open ISP + VI fds (VENC must NOT be open yet)
  *   isp_load_sensor_conf      — program GC20C3 I2C registers
  *   isp_pipeline_init         — program 24 ISP image-pipeline modules
