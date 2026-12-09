@@ -80,10 +80,11 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
   <div class="row"><span>Contrast</span><span><input type="range" min="-50" max="50" data-p="isp.contrast"> <b class="val"></b></span></div>
   <div class="row"><span>Saturation</span><span><input type="range" min="-50" max="50" data-p="isp.saturation"> <b class="val"></b></span></div>
   <div class="row"><span>Sharpness</span><span><input type="range" min="-50" max="50" data-p="isp.sharpness"> <b class="val"></b></span></div></div>
- <div class="card"><h3>Preview</h3><canvas id="cv" width="640" height="360" style="width:100%;border-radius:10px;background:#0a1522;display:block"></canvas>
-  <div class="bt" style="margin-top:10px"><button class="btn sec sm" id="cvb">Refresh snapshot</button><label class="row" style="border:0;padding:0;gap:8px"><span class="hint">auto 1 s</span><label class="sw"><input type="checkbox" id="cva"><span></span></label></label></div></div>
+ <div class="card"><h3>Preview</h3><img id="pv" width="640" height="360" alt="preview" style="width:100%;height:auto;aspect-ratio:16/9;border-radius:10px;background:#0a1522;display:block">
+  <div class="bt" style="margin-top:10px"><button class="btn sec sm" id="cvb">Refresh snapshot</button><label class="row" style="border:0;padding:0;gap:8px"><span class="hint">live MJPEG</span><label class="sw"><input type="checkbox" id="cva"><span></span></label></label></div></div>
  <div class="card"><h3>Stream</h3><p class="hint">RTSP (Frigate / VLC):</p><code id="rtsp">rtsp://…</code>
   <p class="hint">Snapshot (JPEG 640×360):</p><code id="snapurl">http://…/api/snapshot.jpg</code>
+  <p class="hint">Live MJPEG (640×360 ~5 fps):</p><code id="mjpegurl">http://…/api/stream.mjpeg</code>
   <p class="hint">Main stream 1920×1080 H.264. Optional RTSP auth:</p>
   <div class="f" style="margin-top:8px">
    <div class="f2"><input type="text" id="ruser" placeholder="RTSP username"><input type="password" id="rpass" placeholder="password"></div>
@@ -234,6 +235,7 @@ async function load(){const j=await req('state');if(j.setup){showLogin(1);return
  if(document.activeElement!==$('#yname'))$('#yname').value=m.name;
  $('#rtsp').textContent='rtsp://'+j.ip+':554/main_ch';
  $('#snapurl').textContent='http://'+j.ip+'/api/snapshot.jpg';
+ $('#mjpegurl').textContent='http://'+j.ip+'/api/stream.mjpeg';
  if(j.rtsp&&document.activeElement!==$('#ruser')&&document.activeElement!==$('#rpass')){$('#ruser').value=j.rtsp.user||'';$('#rpass').placeholder=j.rtsp.has_pass?'password (stored)':'password'}
  $('#ffcmd').textContent='ffmpeg -re -i sound.mp3 -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
  $('#ffmic').textContent='ffmpeg -f dshow -i audio="Microphone" -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
@@ -283,11 +285,11 @@ $('#men').onchange=()=>busy=1;['#mhost','#mport','#muser','#mpass'].forEach(s=>$
 $('#msave').onclick=async()=>{const j=await api('mqtt',{enabled:$('#men').checked?1:0,host:$('#mhost').value.trim(),port:$('#mport').value||1883,user:$('#muser').value.trim(),pass:$('#mpass').value});
  if(j.ok){toast('Saved, connecting…');$('#mpass').value='';busy=0;setTimeout(load,3000)}};
 $('#mclr').onclick=async()=>{if(!confirm('Delete the stored MQTT password?'))return;const j=await api('mqtt',{enabled:$('#men').checked?1:0,host:$('#mhost').value,port:$('#mport').value,user:$('#muser').value,clearpass:1});if(j.ok){toast('Password deleted');busy=0;load()}};
-async function snap(){try{const r=await fetch('/api/snapshot.jpg?t='+Date.now(),{credentials:'same-origin'});if(!r.ok)return;
- const url=URL.createObjectURL(await r.blob());const img=new Image();
- img.onload=()=>{const cv=$('#cv');cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);URL.revokeObjectURL(url)};
- img.onerror=()=>URL.revokeObjectURL(url);img.src=url}catch(e){}}
-$('#cvb').onclick=snap;setInterval(()=>{if($('#cva').checked&&!document.hidden)snap()},1000);
+function snap(){$('#pv').src='/api/snapshot.jpg?t='+Date.now()}
+function updatePreview(){if($('#cva').checked&&!document.hidden)$('#pv').src='/api/stream.mjpeg?t='+Date.now();else snap()}
+$('#cvb').onclick=()=>{if($('#cva').checked)$('#cva').checked=false;snap()};
+$('#cva').onchange=updatePreview;
+document.addEventListener('visibilitychange',()=>{if($('#cva').checked)updatePreview()});
 $('#qgo').onclick=async()=>{const j=await api('qr');if(j.ok){toast('Scanning for QR code…');load()}};
 $('#qno').onclick=async()=>{await api('qr_cancel');load()};
 $('#srest').onclick=async()=>{const j=await api('restore_sounds');if(j.ok){toast('Built-in sounds restored');load()}};

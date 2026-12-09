@@ -31,7 +31,10 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "mqtt.h"
+#include "ak_rtsp.h"
 #include "control.h"
+#include "jpeg_enc.h"
+#include "motion.h"
 #include "speaker.h"
 #include "recorder.h"
 
@@ -191,16 +194,40 @@ static int mq_packet(unsigned char type, const unsigned char *var, size_t vlen)
     return vlen ? send_all(var, vlen) : 0;
 }
 
-static int mq_publish(const char *topic, const char *payload, int retain)
+static int mq_publish_bin(const char *topic, const void *payload, size_t pl, int retain)
 {
-    size_t tl = strlen(topic), pl = strlen(payload);
+    size_t tl = strlen(topic);
     unsigned char *b = malloc(tl + pl + 2);
     if (!b) return -1;
     size_t o = put_str(b, topic);
-    memcpy(b + o, payload, pl); o += pl;
+    if (pl) memcpy(b + o, payload, pl);
+    o += pl;
     int r = mq_packet(0x30 | (retain ? 1 : 0), b, o);
     free(b);
     return r;
+}
+
+static int mq_publish(const char *topic, const char *payload, int retain)
+{
+    return mq_publish_bin(topic, payload, strlen(payload), retain);
+}
+
+static void publish_snapshot(void)
+{
+    if (!g_vi_sub_bufs[0] || g_sock < 0) return;
+    const int W = 640, H = 360;
+    size_t nv12_sz = (size_t)W * H * 3 / 2;
+    uint8_t *src = malloc(nv12_sz);
+    if (!src) return;
+    memcpy(src, g_vi_sub_bufs[0], nv12_sz);
+    size_t jpg_sz = 0;
+    uint8_t *jpg = jpeg_encode_nv12(src, W, H, 75, &jpg_sz);
+    free(src);
+    if (!jpg) return;
+    char topic[64];
+    snprintf(topic, sizeof topic, "%s/snapshot", g_base);
+    mq_publish_bin(topic, jpg, jpg_sz, 1);
+    free(jpg);
 }
 
 static int mq_subscribe(unsigned short pid, const char *topic)
@@ -358,6 +385,8 @@ static void publish_discovery(void)
     disc("sensor", "fw", e);
     snprintf(e, sizeof e, "\"name\":\"IP address\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:ip-network\"," ST("ip"), g_base);
     disc("sensor", "ip", e);
+    snprintf(e, sizeof e, "\"name\":\"Snapshot\",\"ic\":\"mdi:camera\",\"topic\":\"%s/snapshot\"", g_base);
+    disc("camera", "snapshot", e);
     snprintf(e, sizeof e, "\"name\":\"Stop sound\",\"ic\":\"mdi:stop\",\"cmd_t\":\"%s/stop\"", g_base);
     disc("button", "stop", e);
     snprintf(e, sizeof e, "\"name\":\"Restart camera\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\",\"cmd_t\":\"%s/restart\"", g_base);
@@ -411,6 +440,7 @@ static void publish_discovery(void)
     }
 
     publish_states(1);
+    publish_snapshot();
 #undef ST
 #undef CMD
 }
@@ -530,10 +560,11 @@ static void *mqtt_loop(void *arg)
         printf("[mqtt] connected to %s:%d as lsc_%s\n", c.host, c.port, g_id);
         memset(g_last, 0, sizeof g_last);
         publish_discovery();
-        long long last_tx = now_ms(), last_state = now_ms(), last_full = now_ms();
+        long long last_tx = now_ms(), last_state = now_ms(), last_full = now_ms(), last_snap = now_ms();
+        int prev_motion = motion_is_detected();
         for (;;) {
             if (g_reconnect) break;
-            if (g_rediscover) { g_rediscover = 0; publish_discovery(); }
+            if (g_rediscover) { g_rediscover = 0; publish_discovery(); last_snap = now_ms(); }
             unsigned char *pl = NULL; size_t pll = 0;
             int t = mq_read(&pl, &pll, 1000);
             if (t < 0) {
@@ -552,6 +583,12 @@ static void *mqtt_loop(void *arg)
             }
             free(pl);
             long long now = now_ms();
+            int cur_motion = motion_is_detected();
+            if ((cur_motion && !prev_motion) || now - last_snap > 60000) {
+                publish_snapshot();
+                last_snap = now;
+            }
+            prev_motion = cur_motion;
             if (now - last_state > 1000) {
                 int full = now - last_full > 300000;
                 publish_states(full); last_state = now;

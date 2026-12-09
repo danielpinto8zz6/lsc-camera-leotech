@@ -38,12 +38,14 @@
 
 const char *build_version_string(void);
 
-#define MAX_SESS      6
-#define MAX_WEB_CONNS 8
+#define MAX_SESS        6
+#define MAX_WEB_CONNS   8
+#define MAX_MJPEG_CONNS 2
 static char            g_sess[MAX_SESS][33];
 static int             g_sess_next = 0;
 static pthread_mutex_t g_web_lock = PTHREAD_MUTEX_INITIALIZER;
 static int             g_web_conns = 0;
+static int             g_mjpeg_conns = 0;
 static int             g_fail_count = 0;
 static time_t          g_fail_until = 0;
 
@@ -443,6 +445,51 @@ static void handle(req_t *r)
         if (!jpg) { jerr(r->fd, 500, "jpeg encode failed"); return; }
         respond(r->fd, 200, "image/jpeg", NULL, (const char *)jpg, jpg_sz);
         free(jpg);
+        return;
+    }
+    if (!strcmp(api, "stream.mjpeg")) {
+        if (!g_vi_sub_bufs[0]) { jerr(r->fd, 500, "no frame"); return; }
+        pthread_mutex_lock(&g_web_lock);
+        int busy = (g_mjpeg_conns >= MAX_MJPEG_CONNS);
+        if (!busy) g_mjpeg_conns++;
+        pthread_mutex_unlock(&g_web_lock);
+        if (busy) { jerr(r->fd, 503, "too many MJPEG clients"); return; }
+
+        const int W = 640, H = 360;
+        size_t nv12_sz = (size_t)W * H * 3 / 2;
+        uint8_t *src = malloc(nv12_sz);
+        if (!src) {
+            pthread_mutex_lock(&g_web_lock); g_mjpeg_conns--; pthread_mutex_unlock(&g_web_lock);
+            jerr(r->fd, 500, "mem"); return;
+        }
+        struct timeval tv = { 5, 0 };
+        setsockopt(r->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+
+        static const char mjpeg_hdr[] =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+            "Cache-Control: no-store, no-cache\r\n"
+            "Connection: close\r\n\r\n";
+        if (wall(r->fd, mjpeg_hdr, sizeof(mjpeg_hdr) - 1) == 0) {
+            for (;;) {
+                if (!g_vi_sub_bufs[0]) break;
+                memcpy(src, g_vi_sub_bufs[0], nv12_sz);
+                size_t jpg_sz = 0;
+                uint8_t *jpg = jpeg_encode_nv12(src, W, H, 75, &jpg_sz);
+                if (!jpg) break;
+                char phdr[128];
+                int phl = snprintf(phdr, sizeof phdr,
+                    "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n", jpg_sz);
+                int err = wall(r->fd, phdr, (size_t)phl) ||
+                          wall(r->fd, jpg, jpg_sz) ||
+                          wall(r->fd, "\r\n", 2);
+                free(jpg);
+                if (err) break;
+                usleep(200000); /* ~5 fps */
+            }
+        }
+        free(src);
+        pthread_mutex_lock(&g_web_lock); g_mjpeg_conns--; pthread_mutex_unlock(&g_web_lock);
         return;
     }
     if (!strcmp(api, "snapshot.bmp")) {
