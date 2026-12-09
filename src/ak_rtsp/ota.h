@@ -17,3 +17,7 @@ int  ota_start(void);
 int  ota_enable(void);           /* returns seconds the window stays open */
 int  ota_window_left(void);      /* 0 = closed */
 const char *ota_status(void);    /* idle / receiving / flashing / ok / failed: ... */
+
+/* Flash an already-staged squashfs image on /tmp without copying it over loopback.
+ * Consumes (renames/unlinks) img_path. Returns 0 on OTA_FLASH_OK, -1 on failure. */
+int ota_flash_file(const char *img_path, const char *md5hex, char *log_out, size_t log_cap);

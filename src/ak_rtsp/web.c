@@ -310,32 +310,16 @@ static void do_ota(req_t *r)
     }
     close(out);
     if (bad || !buf || memcmp(magic, "hsqs", 4)) { free(buf); unlink(tmp); jerr(r->fd, 400, bad ? "transfer failed" : "not a squashfs image"); return; }
+    free(buf);
     uint8_t d[16]; md5_final(&mc, d); char hex[33];
     for (int i = 0; i < 16; i++) sprintf(hex + i * 2, "%02x", d[i]);
 
-    ota_enable();
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_port = htons(OTA_PORT); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { free(buf); close(s); unlink(tmp); jerr(r->fd, 500, "OTA service not running"); return; }
-    char hdr[96]; int hl = snprintf(hdr, sizeof hdr, "LSCFW %d %s\n", OTA_APP_SIZE, hex);
-    wall(s, hdr, hl);
-    int in = open(tmp, O_RDONLY); ssize_t n;
-    while (in >= 0 && (n = read(in, buf, 16384)) > 0) if (wall(s, buf, n)) break;
-    if (in >= 0) close(in);
-    unlink(tmp);
-    /* collect OTA replies until it reports a verdict (flashing takes ~25 s) */
-    char log[2048]; size_t lo = 0;
-    struct timeval tv = { 90, 0 }; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    while (lo < sizeof log - 1) {
-        n = recv(s, log + lo, sizeof log - 1 - lo, 0);
-        if (n <= 0) break;
-        lo += n; log[lo] = 0;
-        if (strstr(log, "OTA_FLASH_OK") || strstr(log, "OTA_FAILED")) break;
-    }
-    log[lo] = 0; close(s); free(buf);
+    char log[2048];
+    int ok = (ota_flash_file(tmp, hex, log, sizeof log) == 0);
     char e[2200]; json_esc(log, e, sizeof e);
     char *resp = malloc(2400);
-    snprintf(resp, 2400, "{\"ok\":%d,\"md5\":\"%s\",\"log\":\"%s\"}", strstr(log, "OTA_FLASH_OK") ? 1 : 0, hex, e);
+    if (!resp) { jerr(r->fd, 500, "mem"); return; }
+    snprintf(resp, 2400, "{\"ok\":%d,\"md5\":\"%s\",\"log\":\"%s\"}", ok ? 1 : 0, hex, e);
     json(r->fd, 200, resp); free(resp);
 }
 
