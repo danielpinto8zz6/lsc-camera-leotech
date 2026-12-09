@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-# LEO build13: embeds web/index.html (+ leotech.cz logo symbol) and favicon into web_html.h
+# LEO build13: embeds web/index.html and favicon into web_html.h
 import os, sys
 d = os.path.dirname(os.path.abspath(__file__))
 html = open(os.path.join(d, "index.html"), encoding="utf8").read()
-logo = open(os.path.join(d, "logo_hidden.svg"), encoding="utf8").read()
-html = html.replace("<!--LOGO-->", logo)
 fav = open(os.path.join(d, "fav.svg"), "rb").read()
 def arr(name, data):
     out = [f"static const unsigned char {name}[] = {{"]

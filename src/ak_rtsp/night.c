@@ -45,8 +45,8 @@
 #define NIGHT_VTS        3426
 
 /* hw_exp proxy thresholds — NEEDS CALIBRATION (see header comment above). */
-#define NIGHT_TRIGGER_HW_EXP   3000  /* day, hw_exp above this -> switch to night (approaching day VTS ceiling) */
-#define DAY_TRIGGER_HW_EXP      1200  /* night, hw_exp below this -> switch to day */
+#define NIGHT_TRIGGER_HW_EXP   3000  /* day, EV above this -> switch to night (approaching day VTS ceiling) */
+#define DAY_TRIGGER_HW_EXP      800  /* night, EV below this -> switch to day */
 
 #define CONFIRM_SAMPLES    10        /* matches stock's ps_soft_day/night_check_frame_num */
 #define LOCK_MS         60000        /* matches stock's ps_soft_auto_lock_time_ms */
@@ -95,6 +95,14 @@ void night_set_tuning(const night_tuning_t *in)
     pthread_mutex_unlock(&g_night_lock);
 }
 int  night_is_night(void) { return g_is_night; }
+
+static uint32_t compute_ev(uint32_t hw_exp, uint32_t hw_sgain, uint32_t hw_isp)
+{
+    uint32_t sgain = hw_sgain >= 256 ? hw_sgain : 256;
+    uint32_t isp   = hw_isp   >= 256 ? hw_isp   : 256;
+    uint64_t ev    = ((uint64_t)hw_exp * sgain * isp) >> 16;
+    return ev > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)ev;
+}
 
 static long long now_ms(void)
 {
@@ -241,13 +249,14 @@ static void *night_loop(void *arg)
         if (ae_get_last_stats(&lum, &hw_exp, &hw_sgain, &hw_isp) != 0)
             continue;
 
+        uint32_t ev = compute_ev(hw_exp, hw_sgain, hw_isp);
         int desired_night = g_is_night;
 
         if (g_is_night) {
-            if (hw_exp < t.day_hw_exp)
+            if (ev < t.day_hw_exp)
                 desired_night = 0;
         } else {
-            if (hw_exp > t.trigger_hw_exp)
+            if (ev > t.trigger_hw_exp)
                 desired_night = 1;
         }
 
@@ -259,6 +268,33 @@ static void *night_loop(void *arg)
         int needed = t.confirm_samples > 0 ? t.confirm_samples : 1;
         if (++confirm < needed)
             continue;
+
+        /* Anti-oscillation check: if we are in NIGHT mode with IR LED on,
+         * our own IR illumination can push EV below day_hw_exp even in a
+         * dark room. Briefly turn off the IR LED to measure true ambient
+         * light before clicking the solenoid and switching to DAY mode. */
+        if (!desired_night && g_is_night &&
+            ircut_get_ir_led_mode() == IR_LED_AUTO && ircut_ir_led_is_on()) {
+            ircut_ir_led_probe_off(1);
+            for (int i = 0; i < 12 && g_night_running; i++)
+                usleep(100000);
+            if (!g_night_running) {
+                ircut_ir_led_probe_off(0);
+                break;
+            }
+            if (ae_get_last_stats(&lum, &hw_exp, &hw_sgain, &hw_isp) == 0) {
+                uint32_t probe_ev = compute_ev(hw_exp, hw_sgain, hw_isp);
+                if (probe_ev >= t.day_hw_exp) {
+                    ircut_ir_led_probe_off(0);
+                    confirm = 0;
+                    last_switch_ms = now_ms();
+                    printf("[night] IR-off probe: ev=%u >= day_hw_exp=%u (IR self-illumination) -> staying NIGHT\n",
+                           probe_ev, t.day_hw_exp);
+                    continue;
+                }
+            }
+            ircut_ir_led_probe_off(0);
+        }
 
         if (desired_night)
             switch_to_night();

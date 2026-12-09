@@ -161,6 +161,16 @@ int ircut_ir_led_is_on(void)
            (g_ir_led_mode == IR_LED_OFF) ? 0 : g_last_night;
 }
 
+void ircut_ir_led_probe_off(int off)
+{
+    if (off) {
+        if (g_ir_led_mode == IR_LED_AUTO && g_last_night)
+            gpio_set(IR_LED_GPIO, 0);
+    } else {
+        ir_led_apply();
+    }
+}
+
 void ircut_switch(int night)
 {
     g_last_night = night ? 1 : 0;

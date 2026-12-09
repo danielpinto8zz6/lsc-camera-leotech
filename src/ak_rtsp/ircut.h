@@ -21,3 +21,4 @@ void ircut_switch(int night);
 void ircut_set_ir_led_mode(int mode);
 int  ircut_get_ir_led_mode(void);
 int  ircut_ir_led_is_on(void);
+void ircut_ir_led_probe_off(int off);

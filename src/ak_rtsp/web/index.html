@@ -1,7 +1,7 @@
 <!doctype html>
-<html lang="cs"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Kamera · leotech.cz</title>
+<title>Camera · ak_rtsp</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root{--brand:#1A90FF;--brand-hi:#7CC6FF;--fg:#E4ECF7;--mut:#8EA3BE;--bg:#08111C;--card:#0F1C2C;--card2:#13243A;--line:#1E3350;--ok:#2BD47D;--bad:#FF5A6A;
@@ -9,12 +9,10 @@
 *{box-sizing:border-box}html,body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#10294a 0,var(--bg) 60%) fixed;color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--brand-hi);text-decoration:none}a:hover{text-decoration:underline}
 header{display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line);background:rgba(8,17,28,.78);backdrop-filter:blur(8px);position:sticky;top:0;z-index:5;flex-wrap:wrap}
-header a.lg{display:flex}header svg.logo{height:34px;width:auto}
 header .dev{font-weight:600;font-size:17px}header .sub{color:var(--mut);font-size:12px}
 .pills{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--mut);white-space:nowrap}
 .pill.ok{color:var(--ok);border-color:#1f5a3e}.pill.bad{color:var(--bad);border-color:#5a2430}
-.pill.lnk{color:var(--brand-hi);cursor:pointer}.pill.kofi{color:#ffd28a;border-color:#5a4520}
 nav{display:flex;gap:4px;padding:10px 22px 0;flex-wrap:wrap;max-width:1060px;margin:0 auto}
 nav button{background:none;border:0;color:var(--mut);padding:10px 16px;border-radius:10px 10px 0 0;font:inherit;cursor:pointer;border-bottom:2px solid transparent}
 nav button.on{color:var(--fg);border-bottom-color:var(--brand);background:var(--card)}
@@ -50,142 +48,166 @@ code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;background:#0a
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);padding:10px 18px;border-radius:12px;opacity:0;transition:.25s;pointer-events:none;z-index:50}
 #toast.show{opacity:1}#toast.err{border-color:#5a2430;color:#ffb3bb}
 .ov{position:fixed;inset:0;display:none;place-items:center;background:rgba(5,10,18,.88);z-index:40}
-.ov.show{display:grid}.ov .card{width:min(390px,92vw)}.ov svg.logo{width:100%;height:auto;margin:4px 0 18px}
+.ov.show{display:grid}.ov .card{width:min(390px,92vw)}
 .hide{display:none!important}
 footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;display:flex;gap:16px;justify-content:center;flex-wrap:wrap}
 </style></head><body>
-<!--LOGO-->
-<div id="login" class="ov"><div class="card"><svg class="logo" viewBox="0 0 18410 3980"><use href="#lt-logo"/></svg>
+<div id="login" class="ov"><div class="card">
  <h3 id="lt"></h3><div class="f">
- <p id="lsetup" class="hint hide" data-en="First start: choose a password for the web interface (min. 6 characters), or leave it empty to run without a password – you can turn it on later in System. A forgotten password is cleared by holding the reset button for 5 s.">První spuštění: zvol heslo pro webové rozhraní (min. 6 znaků), nebo nech prázdné a stránka poběží bez hesla – zapnout ho jde kdykoli v záložce Systém. Zapomenuté heslo smažeš podržením reset tlačítka na kameře 5 s.</p>
+ <p id="lsetup" class="hint hide">First start: choose a password for the web interface (min. 6 characters), or leave it empty to run without a password – you can turn it on later in System. A forgotten password is cleared by holding the reset button for 5 s.</p>
  <input type="password" id="lp" autocomplete="current-password">
- <input type="password" id="lp2" class="hide" autocomplete="new-password" placeholder="Heslo znovu" data-enp="Repeat password">
+ <input type="password" id="lp2" class="hide" autocomplete="new-password" placeholder="Repeat password">
  <button class="btn" id="lb"></button></div></div></div>
 
-<header><a class="lg" href="https://leotech.cz" target="_blank" rel="noopener" title="leotech.cz"><svg class="logo" viewBox="0 0 18410 3980" role="img" aria-label="LEOTECH.CZ"><use href="#lt-logo"/></svg></a>
- <div><div class="dev" id="hname">Kamera</div><div class="sub" id="hsub">LSC Smart Connect · ak_rtsp</div></div>
- <div class="pills"><span class="pill" id="pnight">–</span><span class="pill" id="pmqtt">MQTT</span><span class="pill" id="pfw">fw</span>
- <a class="pill kofi" href="https://ko-fi.com/leotechcz" target="_blank" rel="noopener" data-en="☕ Support">☕ Podpořit</a><span class="pill lnk" id="lang">EN</span></div></header>
-<nav><button data-t="obraz" class="on" data-en="Image">Obraz</button><button data-t="zvuk" data-en="Sound">Zvuk</button><button data-t="mqtt">MQTT / Home Assistant</button><button data-t="sys" data-en="System">Systém</button></nav>
+<header>
+ <div><div class="dev" id="hname">Camera</div><div class="sub" id="hsub">LSC Smart Connect · ak_rtsp</div></div>
+ <div class="pills"><span class="pill" id="pnight">–</span><span class="pill" id="pmqtt">MQTT</span><span class="pill" id="pfw">fw</span></div></header>
+<nav><button data-t="image" class="on">Image</button><button data-t="record">Recording</button><button data-t="sound">Sound</button><button data-t="mqtt">MQTT / Home Assistant</button><button data-t="sys">System</button></nav>
 <main>
-<section id="t-obraz"><div class="grid">
- <div class="card"><h3 data-en="Day / night">Den / noc</h3>
-  <div class="row"><span data-en="Mode">Režim</span><div class="seg" data-p="night.mode"><button data-v="auto">auto</button><button data-v="day" data-en="day">den</button><button data-v="night" data-en="night">noc</button></div></div>
-  <div class="row"><span data-en="IR illuminator">IR přísvit</span><div class="seg" data-p="ir.led"><button data-v="auto">auto</button><button data-v="on" data-en="on">zap</button><button data-v="off" data-en="off">vyp</button></div></div>
-  <div class="row"><span data-en="Now">Aktuálně</span><span id="snight" class="val">–</span></div>
-  <div class="row"><span data-en="IR illuminator lit">IR přísvit svítí</span><span id="sir" class="val">–</span></div></div>
- <div class="card"><h3 data-en="Orientation and LED">Orientace a LED</h3>
-  <div class="row"><span data-en="Flip image (upside down)">Otočit obraz (vzhůru nohama)</span><label class="sw"><input type="checkbox" data-p="image.flip"><span></span></label></div>
-  <div class="row"><span data-en="Mirror image">Zrcadlit obraz</span><label class="sw"><input type="checkbox" data-p="image.mirror"><span></span></label></div>
-  <div class="row"><span data-en="Status LED">Stavová LED</span><label class="sw"><input type="checkbox" data-p="led.state"><span></span></label></div>
-  <p class="hint" data-en="Changes are stored in the camera and survive a restart.">Změny se ukládají do kamery a přežijí restart.</p></div>
- <div class="card"><h3 data-en="Image">Obraz</h3>
-  <div class="row"><span data-en="Brightness">Jas</span><span><input type="range" min="-50" max="50" data-p="isp.brightness"> <b class="val"></b></span></div>
-  <div class="row"><span data-en="Contrast">Kontrast</span><span><input type="range" min="-50" max="50" data-p="isp.contrast"> <b class="val"></b></span></div>
-  <div class="row"><span data-en="Saturation">Sytost barev</span><span><input type="range" min="-50" max="50" data-p="isp.saturation"> <b class="val"></b></span></div>
-  <div class="row"><span data-en="Sharpness">Ostrost</span><span><input type="range" min="-50" max="50" data-p="isp.sharpness"> <b class="val"></b></span></div></div>
- <div class="card"><h3 data-en="Preview">Náhled</h3><canvas id="cv" width="640" height="360" style="width:100%;border-radius:10px;background:#0a1522;display:block"></canvas>
-  <div class="bt" style="margin-top:10px"><button class="btn sec sm" id="cvb" data-en="Refresh snapshot">Obnovit snímek</button><label class="row" style="border:0;padding:0;gap:8px"><span class="hint" data-en="auto 1 s">auto 1 s</span><label class="sw"><input type="checkbox" id="cva"><span></span></label></label></div></div>
+<section id="t-image"><div class="grid">
+ <div class="card"><h3>Day / night</h3>
+  <div class="row"><span>Mode</span><div class="seg" data-p="night.mode"><button data-v="auto">auto</button><button data-v="day">day</button><button data-v="night">night</button></div></div>
+  <div class="row"><span>IR illuminator</span><div class="seg" data-p="ir.led"><button data-v="auto">auto</button><button data-v="on">on</button><button data-v="off">off</button></div></div>
+  <div class="row"><span>Now</span><span id="snight" class="val">–</span></div>
+  <div class="row"><span>IR illuminator lit</span><span id="sir" class="val">–</span></div></div>
+ <div class="card"><h3>Orientation and LED</h3>
+  <div class="row"><span>Flip image (upside down)</span><label class="sw"><input type="checkbox" data-p="image.flip"><span></span></label></div>
+  <div class="row"><span>Mirror image</span><label class="sw"><input type="checkbox" data-p="image.mirror"><span></span></label></div>
+  <div class="row"><span>Status LED</span><label class="sw"><input type="checkbox" data-p="led.state"><span></span></label></div>
+  <p class="hint">Changes are stored in the camera and survive a restart.</p></div>
+ <div class="card"><h3>Image</h3>
+  <div class="row"><span>Brightness</span><span><input type="range" min="-50" max="50" data-p="isp.brightness"> <b class="val"></b></span></div>
+  <div class="row"><span>Contrast</span><span><input type="range" min="-50" max="50" data-p="isp.contrast"> <b class="val"></b></span></div>
+  <div class="row"><span>Saturation</span><span><input type="range" min="-50" max="50" data-p="isp.saturation"> <b class="val"></b></span></div>
+  <div class="row"><span>Sharpness</span><span><input type="range" min="-50" max="50" data-p="isp.sharpness"> <b class="val"></b></span></div></div>
+ <div class="card"><h3>Preview</h3><canvas id="cv" width="640" height="360" style="width:100%;border-radius:10px;background:#0a1522;display:block"></canvas>
+  <div class="bt" style="margin-top:10px"><button class="btn sec sm" id="cvb">Refresh snapshot</button><label class="row" style="border:0;padding:0;gap:8px"><span class="hint">auto 1 s</span><label class="sw"><input type="checkbox" id="cva"><span></span></label></label></div></div>
  <div class="card"><h3>Stream</h3><p class="hint">RTSP (Frigate / VLC):</p><code id="rtsp">rtsp://…</code>
-  <p class="hint" data-en="Main stream 1920×1080 H.264.">Hlavní stream 1920×1080 H.264.</p></div>
+  <p class="hint">Snapshot (BMP 640×360):</p><code id="snapurl">http://…/api/snapshot.bmp</code>
+  <p class="hint">Main stream 1920×1080 H.264. Optional RTSP auth:</p>
+  <div class="f" style="margin-top:8px">
+   <div class="f2"><input type="text" id="ruser" placeholder="RTSP username"><input type="password" id="rpass" placeholder="password"></div>
+   <div class="bt"><button class="btn sec sm" id="rsave">Save RTSP auth</button><button class="btn red sm" id="rclr">Disable RTSP auth</button></div>
+  </div></div>
 </div></section>
 
-<section id="t-zvuk" class="hide"><div class="grid">
- <div class="card"><h3 data-en="Volume">Hlasitost</h3>
-  <div class="row"><span data-en="Speaker">Reproduktor</span><span><input type="range" min="0" max="200" step="5" data-p="audio.volume"> <b class="val"></b> %</span></div>
-  <div class="row"><span data-en="Playback">Přehrávání</span><button class="btn sec sm" onclick="api('stop')" data-en="■ Stop">■ Zastavit</button></div></div>
- <div class="card"><h3 data-en="Sounds in the camera">Zvuky v kameře</h3><div id="slist"></div><p class="hint" id="sfree"></p>
-  <button class="btn sec sm" id="srest" data-en="Restore built-in sounds">Obnovit vestavěné zvuky</button></div>
- <div class="card"><h3 data-en="Upload your own sound">Nahrát vlastní zvuk</h3><div class="f">
+<section id="t-record" class="hide"><div class="grid">
+ <div class="card"><h3>SD card</h3>
+  <div class="row"><span>Status</span><span id="rsd" class="val">–</span></div>
+  <div class="row"><span>Free / Total</span><span id="rspace" class="val">–</span></div>
+  <div class="bt" style="margin-top:10px">
+   <button class="btn sec sm" id="sdm">Mount SD</button>
+   <button class="btn red sm" id="sdu">Safely unmount</button>
+  </div>
+ </div>
+ <div class="card"><h3>SD card recording</h3>
+  <div class="row"><span>Record to SD</span><label class="sw"><input type="checkbox" data-p="record.enabled"><span></span></label></div>
+  <div class="row"><span>Record only on motion</span><label class="sw"><input type="checkbox" data-p="record.on_motion"><span></span></label></div>
+  <div class="row"><span>Loop recording (overwrite oldest)</span><label class="sw"><input type="checkbox" data-p="record.loop"><span></span></label></div>
+  <div class="row"><span>Segment length</span><div class="seg" data-p="record.segment_sec"><button data-v="60">1 m</button><button data-v="300">5 m</button><button data-v="600">10 m</button><button data-v="900">15 m</button><button data-v="1800">30 m</button></div></div>
+  <div class="row"><span>Min. free space (MB)</span><span><input type="range" min="50" max="2000" step="50" data-p="record.min_free_mb"> <b class="val"></b></span></div>
+  <div class="row"><span>Recorder state</span><span id="rst" class="val">–</span></div>
+  <div class="row"><span>Current file</span><span id="rfile" class="val">–</span></div>
+  <p class="hint">Records 1080p H.264 + audio into /mnt/records/*.avi.</p>
+ </div>
+ <div class="card"><h3>Motion detection</h3>
+  <div class="row"><span>Enable motion detection</span><label class="sw"><input type="checkbox" data-p="motion.enabled"><span></span></label></div>
+  <div class="row"><span>Sensitivity</span><span><input type="range" min="1" max="100" step="1" data-p="motion.sensitivity"> <b class="val"></b></span></div>
+  <div class="row"><span>Hold time (s)</span><span><input type="range" min="3" max="120" step="1" data-p="motion.hold_sec"> <b class="val"></b></span></div>
+  <div class="row"><span>Status</span><span id="rmot" class="val">–</span></div>
+ </div>
+ <div class="card" style="grid-column:1/-1"><h3>Recordings on SD card</h3>
+  <div class="bt" style="margin-bottom:10px"><button class="btn sec sm" id="rref">Refresh list</button></div>
+  <div id="rlist"><p class="hint">–</p></div>
+ </div>
+</div></section>
+
+<section id="t-sound" class="hide"><div class="grid">
+ <div class="card"><h3>Volume</h3>
+  <div class="row"><span>Speaker</span><span><input type="range" min="0" max="200" step="5" data-p="audio.volume"> <b class="val"></b> %</span></div>
+  <div class="row"><span>Playback</span><button class="btn sec sm" onclick="api('stop')">■ Stop</button></div></div>
+ <div class="card"><h3>Sounds in the camera</h3><div id="slist"></div><p class="hint" id="sfree"></p>
+  <button class="btn sec sm" id="srest">Restore built-in sounds</button></div>
+ <div class="card"><h3>Upload your own sound</h3><div class="f">
   <input type="file" id="ffile" accept="audio/*,.wav,.mp3,.ogg,.m4a">
-  <input type="text" id="fname" maxlength="40" placeholder="název (a-z, 0-9, _)" data-enp="name (a-z, 0-9, _)">
-  <div class="row" style="border:0;padding:0"><span data-en="Normalize volume">Normalizovat hlasitost</span><label class="sw"><input type="checkbox" id="fnorm" checked><span></span></label></div>
-  <div class="hint" id="finfo" data-en="MP3 / WAV / OGG… converted in the browser to 8 kHz mono. Max 20 s.">MP3 / WAV / OGG… převede se v prohlížeči na 8 kHz mono. Max 20 s.</div>
-  <div class="bt"><button class="btn" id="fsave" disabled data-en="Save to camera">Uložit do kamery</button><button class="btn sec" id="fplay" disabled data-en="▶ Play now (don't save)">▶ Přehrát hned (bez uložení)</button></div></div></div>
- <div class="card"><h3 data-en="Live sound / own stream">Živý zvuk / vlastní stream</h3>
-  <p class="hint" data-en="The camera accepts sound on TCP port 8093 (WAV or raw s16le, 8 kHz mono). A file from a PC (ffmpeg):">Kamera přijímá zvuk na TCP portu 8093 (WAV nebo raw s16le, 8 kHz mono). Soubor z PC (ffmpeg):</p>
-  <code id="ffcmd"></code><p class="hint" data-en="PC microphone live (Windows, device name from: ffmpeg -list_devices true -f dshow -i dummy):">Mikrofon PC naživo (Windows, název zařízení z: ffmpeg -list_devices true -f dshow -i dummy):</p><code id="ffmic"></code>
-  <p class="hint" data-en="From Home Assistant (automation action):">Z Home Assistant (akce v automatizaci):</p><code id="haex"></code></div>
+  <input type="text" id="fname" maxlength="40" placeholder="name (a-z, 0-9, _)">
+  <div class="row" style="border:0;padding:0"><span>Normalize volume</span><label class="sw"><input type="checkbox" id="fnorm" checked><span></span></label></div>
+  <div class="hint" id="finfo">MP3 / WAV / OGG… converted in the browser to 8 kHz mono. Max 20 s.</div>
+  <div class="bt"><button class="btn" id="fsave" disabled>Save to camera</button><button class="btn sec" id="fplay" disabled>▶ Play now (don't save)</button></div></div></div>
+ <div class="card"><h3>Live sound / own stream</h3>
+  <p class="hint">The camera accepts sound on TCP port 8093 (WAV or raw s16le, 8 kHz mono). A file from a PC (ffmpeg):</p>
+  <code id="ffcmd"></code><p class="hint">PC microphone live (Windows, device name from: ffmpeg -list_devices true -f dshow -i dummy):</p><code id="ffmic"></code>
+  <p class="hint">From Home Assistant (automation action):</p><code id="haex"></code></div>
 </div></section>
 
 <section id="t-mqtt" class="hide"><div class="grid">
  <div class="card"><h3>MQTT broker</h3><div class="f">
-  <div class="row" style="padding-top:0"><span data-en="Enabled">Zapnuto</span><label class="sw"><input type="checkbox" id="men"><span></span></label></div>
+  <div class="row" style="padding-top:0"><span>Enabled</span><label class="sw"><input type="checkbox" id="men"><span></span></label></div>
   <div class="f2"><input type="text" id="mhost" placeholder="server (IP / host)"><input type="number" id="mport" placeholder="1883"></div>
-  <input type="text" id="muser" autocomplete="off" placeholder="uživatel" data-enp="user">
+  <input type="text" id="muser" autocomplete="off" placeholder="username">
   <input type="password" id="mpass" autocomplete="new-password">
-  <div class="bt"><button class="btn" id="msave" data-en="Save and connect">Uložit a připojit</button><button class="btn sec" id="mclr" data-en="Delete stored password">Smazat uložené heslo</button></div>
-  <div class="row"><span data-en="Status">Stav</span><b id="mstat" class="val">–</b></div></div></div>
+  <div class="bt"><button class="btn" id="msave">Save and connect</button><button class="btn sec" id="mclr">Delete stored password</button></div>
+  <div class="row"><span>Status</span><b id="mstat" class="val">–</b></div></div></div>
  <div class="card"><h3>Home Assistant</h3>
-  <p class="hint" data-en="The camera appears in HA automatically (MQTT discovery) as a device named after the camera (System tab): day/night mode, IR, LED, flip, mirror, volume, brightness/contrast/saturation/sharpness and a button for every sound.">Kamera se v HA objeví sama (MQTT discovery) jako zařízení s názvem kamery (záložka Systém): režim den/noc, IR přísvit, LED, otočení, zrcadlení, hlasitost, jas/kontrast/sytost/ostrost a tlačítko pro každý zvuk.</p>
-  <p class="hint" data-en="Topics:">Témata:</p><code id="mtop"></code></div>
+  <p class="hint">The camera appears in HA automatically (MQTT discovery) as a device named after the camera (System tab): day/night mode, IR, LED, flip, mirror, SD recording, motion detection, volume, brightness/contrast/saturation/sharpness, and a button for every sound.</p>
+  <p class="hint">Topics:</p><code id="mtop"></code></div>
 </div></section>
 
 <section id="t-sys" class="hide"><div class="grid">
- <div class="card"><h3 data-en="Camera name">Název kamery</h3><div class="f">
+ <div class="card"><h3>Camera name</h3><div class="f">
   <input type="text" id="yname" maxlength="40">
-  <p class="hint" data-en="Shown in this page and used as the device name in Home Assistant (MQTT).">Zobrazuje se na této stránce a jako název zařízení v Home Assistant (MQTT).</p>
-  <div class="bt"><button class="btn" id="ynsave" data-en="Save name">Uložit název</button></div></div></div>
- <div class="card"><h3 data-en="Camera">Kamera</h3>
+  <p class="hint">Shown on this page and used as the device name in Home Assistant (MQTT).</p>
+  <div class="bt"><button class="btn" id="ynsave">Save name</button></div></div></div>
+ <div class="card"><h3>Camera</h3>
   <div class="row"><span>Firmware</span><b class="val" id="yfw">–</b></div>
   <div class="row"><span>IP / ID</span><b class="val" id="yip">–</b></div>
-  <div class="row"><span data-en="Uptime">Běží</span><b class="val" id="yup">–</b></div>
-  <div class="row"><span data-en="Free RAM">Volná RAM</span><b class="val" id="ymem">–</b></div>
-  <div class="bt" style="margin-top:12px"><button class="btn sec" id="yrst" data-en="Restart">Restartovat</button><button class="btn red" id="ydef" data-en="Default image settings">Výchozí nastavení obrazu</button><button class="btn sec" id="yout" data-en="Log out">Odhlásit</button></div></div>
- <div class="card"><h3 data-en="Password protection">Ochrana heslem</h3><div class="f">
-  <div class="row" style="padding-top:0"><span data-en="State">Stav</span><b class="val" id="pstate">–</b></div>
-  <input type="password" id="pold" autocomplete="current-password" placeholder="současné heslo" data-enp="current password">
-  <input type="password" id="pnew" autocomplete="new-password" placeholder="nové heslo (min. 6 znaků)" data-enp="new password (min. 6 characters)">
-  <div class="bt"><button class="btn" id="pgo"></button><button class="btn red" id="poff" data-en="Turn password off">Vypnout heslo</button></div></div></div>
- <div class="card"><h3 data-en="Wi-Fi via QR code">Wi-Fi přes QR kód</h3>
-  <p class="hint" data-en="On the phone: Wi-Fi settings → network → Share (QR). Start scanning and hold the phone 20–40 cm in front of the camera. If the camera does not connect within ~40 s, the previous network is restored. Can also be started by holding the reset button for 2 s.">Na mobilu: nastavení Wi-Fi → síť → Sdílet (QR kód). Spusť hledání a podrž mobil 20–40 cm před kamerou. Když se kamera do ~40 s nepřipojí, vrátí se původní síť. Spustit jde i podržením reset tlačítka 2 s.</p>
-  <div class="row"><span data-en="State">Stav</span><b class="val" id="qst">–</b></div>
-  <div class="bt"><button class="btn" id="qgo" data-en="Start scanning (2 min)">Spustit hledání (2 min)</button><button class="btn sec" id="qno" data-en="Cancel">Zrušit</button></div></div>
- <div class="card"><h3 data-en="Firmware update">Aktualizace firmwaru</h3><div class="f">
+  <div class="row"><span>Uptime</span><b class="val" id="yup">–</b></div>
+  <div class="row"><span>Free RAM</span><b class="val" id="ymem">–</b></div>
+  <div class="bt" style="margin-top:12px"><button class="btn sec" id="yrst">Restart</button><button class="btn red" id="ydef">Default image settings</button><button class="btn sec" id="yout">Log out</button></div></div>
+ <div class="card"><h3>Password protection</h3><div class="f">
+  <div class="row" style="padding-top:0"><span>State</span><b class="val" id="pstate">–</b></div>
+  <input type="password" id="pold" autocomplete="current-password" placeholder="current password">
+  <input type="password" id="pnew" autocomplete="new-password" placeholder="new password (min. 6 characters)">
+  <div class="bt"><button class="btn" id="pgo"></button><button class="btn red" id="poff">Turn password off</button></div></div></div>
+ <div class="card"><h3>Wi-Fi via QR code</h3>
+  <p class="hint">On your phone: Wi-Fi settings → network → Share (QR). Start scanning and hold the phone 20–40 cm in front of the camera. If the camera does not connect within ~40 s, the previous network is restored. Can also be started by holding the reset button for 2 s.</p>
+  <div class="row"><span>State</span><b class="val" id="qst">–</b></div>
+  <div class="bt"><button class="btn" id="qgo">Start scanning (2 min)</button><button class="btn sec" id="qno">Cancel</button></div></div>
+ <div class="card"><h3>Firmware update</h3><div class="f">
   <input type="file" id="ofile" accept=".squashfs,.bin">
-  <div class="bar"><i id="obar"></i></div><div class="hint" id="oinfo" data-en="File ak_rtsp_firmware_*.squashfs (5 MB). MD5 is verified and the previous firmware is restored on error. Do not power off.">Soubor ak_rtsp_firmware_*.squashfs (5 MB). Ověří se MD5, při chybě se vrátí původní firmware. Nevypínej kameru.</div>
-  <button class="btn" id="ogo" disabled data-en="Upload and update">Nahrát a aktualizovat</button>
-  <p class="hint" data-en="↩ Back to the original Tuya firmware: upload mtdblock7.bin from the backup made by the installer (leo/backup/&lt;MAC&gt;/ on the SD card). The LSC Smart Connect app then works again after a reset and re-pairing.">↩ Návrat na původní firmware Tuya: nahraj mtdblock7.bin ze zálohy, kterou udělal instalátor (leo/backup/&lt;MAC&gt;/ na SD kartě). Aplikace LSC Smart Connect pak po resetu a novém spárování zase funguje.</p></div></div>
- <div class="card"><h3 data-en="Reset button">Reset tlačítko</h3>
-  <div class="row"><span data-en="short press">krátký stisk</span><small data-en="says the IP address (EN + CZ)">řekne IP adresu (anglicky + česky)</small></div>
-  <div class="row"><span data-en="hold 2 s (1 beep)">držet 2 s (1 pípnutí)</span><small data-en="Wi-Fi via QR code (again = cancel)">Wi-Fi přes QR kód (znovu = zrušit)</small></div>
-  <div class="row"><span data-en="hold 5 s (2 beeps)">držet 5 s (2 pípnutí)</span><small data-en="clears the web password">smaže heslo webu</small></div>
-  <div class="row"><span data-en="hold 15 s (ding-ding-ding)">držet 15 s (ding-ding-ding)</span><small data-en="image + MQTT + password, restart">obraz + MQTT + heslo, restart</small></div>
-  <p class="hint" data-en="Wi-Fi is always kept.">Wi-Fi zůstává vždy zachovaná.</p></div>
- <div class="card"><h3>leotech.cz</h3>
-  <p class="hint" data-en="Custom ak_rtsp firmware for the LSC Smart Connect camera – local RTSP, no cloud. The original LSC Smart Connect app and Tuya cloud do not work with this firmware. Use at your own risk.">Vlastní firmware ak_rtsp pro kameru LSC Smart Connect – lokální RTSP bez cloudu. Původní aplikace LSC Smart Connect ani cloud Tuya s tímto firmwarem nefungují. Na vlastní riziko.</p>
-  <div class="bt"><a class="btn sec" href="https://leotech.cz" target="_blank" rel="noopener">🌐 leotech.cz</a><a class="btn sec" href="https://ko-fi.com/leotechcz" target="_blank" rel="noopener" data-en="☕ Support on Ko-fi">☕ Podpořit na Ko-fi</a></div></div>
+  <div class="bar"><i id="obar"></i></div><div class="hint" id="oinfo">File ak_rtsp_firmware_*.squashfs (5 MB). MD5 is verified and the previous firmware is restored on error. Do not power off.</div>
+  <button class="btn" id="ogo" disabled>Upload and update</button>
+  <p class="hint">↩ Back to the original Tuya firmware: upload mtdblock7.bin from your camera backup. The LSC Smart Connect app then works again after a reset and re-pairing.</p></div></div>
+ <div class="card"><h3>Reset button</h3>
+  <div class="row"><span>short press</span><small>says the IP address</small></div>
+  <div class="row"><span>hold 2 s (1 beep)</span><small>Wi-Fi via QR code (again = cancel)</small></div>
+  <div class="row"><span>hold 5 s (2 beeps)</span><small>clears the web password</small></div>
+  <div class="row"><span>hold 15 s (ding-ding-ding)</span><small>image + MQTT + password, restart</small></div>
+  <p class="hint">Wi-Fi is always kept.</p></div>
+ <div class="card"><h3>ak_rtsp</h3>
+  <p class="hint">Custom ak_rtsp firmware for the LSC Smart Connect camera – local RTSP, no cloud. The original LSC Smart Connect app and Tuya cloud do not work with this firmware. Use at your own risk.</p></div>
 </div></section>
-<footer><span>ak_rtsp custom firmware</span><a href="https://leotech.cz" target="_blank" rel="noopener">leotech.cz</a><a href="https://ko-fi.com/leotechcz" target="_blank" rel="noopener">☕ Ko-fi</a></footer>
+<footer><span>ak_rtsp custom firmware</span></footer>
 </main>
 <div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-let S=null,busy=0,pcm=null,L='cs';
-try{L=localStorage.getItem('lang')||''}catch(e){}if(!L)L=((navigator.languages&&navigator.languages[0])||navigator.language||'cs').toLowerCase().startsWith('cs')?'cs':'en';
-const EN=L=='en',T=(c,e)=>EN?e:c;
-const ERR={badpass:'Wrong password',short:'Password must have at least 6 characters',toomany:'Too many attempts, wait a moment',oldbad:'Current password does not match',
- long:'Sound too long (max 20 s)',nospace:'Not enough space in the camera',builtin:'Built-in sound cannot be changed',badname:'Invalid name',notfound:'Sound not found',
- param:'Parameter not allowed',value:'Value cannot be set',badchars:'Invalid characters',already:'Password already set'};
-const em=j=>EN?(ERR[j.code]||j.err||'error'):(j.err||'chyba');
-function i18n(){document.documentElement.lang=L;$('#lang').textContent=EN?'CZ':'EN';
- $$('[data-en]').forEach(e=>{if(e.dataset.cs===undefined)e.dataset.cs=e.textContent;e.textContent=EN?e.dataset.en:e.dataset.cs});
- $$('[data-enp]').forEach(e=>{if(e.dataset.csp===undefined)e.dataset.csp=e.placeholder;e.placeholder=EN?e.dataset.enp:e.dataset.csp})}
-$('#lang').onclick=()=>{L=EN?'cs':'en';try{localStorage.setItem('lang',L)}catch(e){}location.reload()};
+let S=null,busy=0,pcm=null;
+const em=j=>j.err||'error';
 function toast(m,e){const t=$('#toast');t.textContent=m;t.className='show'+(e?' err':'');clearTimeout(t._t);t._t=setTimeout(()=>t.className='',2600)}
 async function req(path,body,type){const o={method:body===undefined?'GET':'POST',credentials:'same-origin'};
  if(body!==undefined){o.body=body;o.headers={'Content-Type':type||'application/x-www-form-urlencoded'}}
  const r=await fetch('/api/'+path,o);let j={};try{j=await r.json()}catch(e){}j._s=r.status;return j}
 const enc=o=>Object.entries(o).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
 async function api(p,o){const j=await req(p,enc(o||{}));if(j._s==401){showLogin(0);return j}if(!j.ok)toast(em(j),1);return j}
-async function set(p,v){const j=await api('set',{param:p,value:v});if(j.ok){toast(T('Uloženo','Saved'));load()}}
-function showLogin(setup){$('#login').classList.add('show');$('#lt').textContent=setup?T('Nastavení přístupu','Access setup'):T('Přihlášení ke kameře','Camera login');
+async function set(p,v){const j=await api('set',{param:p,value:v});if(j.ok){toast('Saved');load()}}
+function showLogin(setup){$('#login').classList.add('show');$('#lt').textContent=setup?'Access setup':'Camera login';
  $('#lsetup').classList.toggle('hide',!setup);$('#lp2').classList.toggle('hide',!setup);
- $('#lp').placeholder=setup?T('Heslo (nepovinné)','Password (optional)'):T('Heslo','Password');
- $('#lb').textContent=setup?T('Uložit','Save'):T('Přihlásit','Log in');$('#lb').dataset.setup=setup?1:0;setTimeout(()=>$('#lp').focus(),50)}
+ $('#lp').placeholder=setup?'Password (optional)':'Password';
+ $('#lb').textContent=setup?'Save':'Log in';$('#lb').dataset.setup=setup?1:0;setTimeout(()=>$('#lp').focus(),50)}
 $('#lb').onclick=async()=>{const s=$('#lb').dataset.setup=='1',p=$('#lp').value;
- if(s&&p!==$('#lp2').value){toast(T('Hesla se neshodují','Passwords do not match'),1);return}
- if(s&&!p&&!confirm(T('Pokračovat bez hesla? Stránku pak může otevřít kdokoli v síti.','Continue without a password? Anyone on the network can then open this page.')))return;
+ if(s&&p!==$('#lp2').value){toast('Passwords do not match',1);return}
+ if(s&&!p&&!confirm('Continue without a password? Anyone on the network can then open this page.'))return;
  const j=await req(s?'setup':'login',enc({pass:p}));if(j.ok){$('#login').classList.remove('show');$('#lp').value=$('#lp2').value='';load()}else toast(em(j),1)};
 $('#lp').onkeydown=$('#lp2').onkeydown=e=>{if(e.key=='Enter')$('#lb').click()};
 $$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('on',x==b));$$('main section').forEach(s=>s.classList.toggle('hide',s.id!='t-'+b.dataset.t))});
@@ -198,68 +220,99 @@ async function load(){const j=await req('state');if(j.setup){showLogin(1);return
  $$('.seg').forEach(g=>g.querySelectorAll('button').forEach(b=>b.classList.toggle('on',p[g.dataset.p]==b.dataset.v)));
  $$('.sw input[data-p]').forEach(c=>c.checked=p[c.dataset.p]=='on');
  $$('input[type=range][data-p]').forEach(r=>{if(document.activeElement!==r){r.value=p[r.dataset.p];r.nextElementSibling.textContent=p[r.dataset.p]}});
- const night=p['night.state']=='night';$('#snight').textContent=night?T('noc','night'):T('den','day');$('#sir').textContent=p['ir.state']=='on'?T('ano','yes'):T('ne','no');
- $('#pnight').textContent=night?T('☾ noc','☾ night'):T('☀ den','☀ day');
- const m=j.mqtt;$('#pmqtt').textContent='MQTT '+(m.connected?'✓':m.enabled?'✗':T('vyp','off'));$('#pmqtt').className='pill '+(m.connected?'ok':m.enabled?'bad':'');
- const nm=m.name||T('Kamera','Camera');$('#pfw').textContent=j.fw.split(' ')[0];$('#hname').textContent=nm;$('#hsub').textContent=j.ip+' · LSC Smart Connect · ak_rtsp';document.title=nm+' · leotech.cz';
+ const night=p['night.state']=='night';$('#snight').textContent=night?'night':'day';$('#sir').textContent=p['ir.state']=='on'?'yes':'no';
+ $('#pnight').textContent=night?'☾ night':'☀ day';
+ const m=j.mqtt;$('#pmqtt').textContent='MQTT '+(m.connected?'✓':m.enabled?'✗':'off');$('#pmqtt').className='pill '+(m.connected?'ok':m.enabled?'bad':'');
+ const nm=m.name||'Camera';$('#pfw').textContent=j.fw.split(' ')[0];$('#hname').textContent=nm;$('#hsub').textContent=j.ip+' · LSC Smart Connect · ak_rtsp';document.title=nm+' · ak_rtsp';
  if(document.activeElement!==$('#yname'))$('#yname').value=m.name;
  $('#rtsp').textContent='rtsp://'+j.ip+':554/main_ch';
- $('#ffcmd').textContent='ffmpeg -re -i zvuk.mp3 -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
- $('#ffmic').textContent='ffmpeg -f dshow -i audio="Mikrofon" -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
- $('#haex').textContent='action: mqtt.publish\ndata:\n  topic: '+m.base+'/play\n  payload: zvonek_brana';
- $('#mtop').textContent=m.base+'/status        online / offline\n'+m.base+'/<key>/set     '+T('příkazy','commands')+'\n'+m.base+'/play          ← '+T('název zvuku','sound name')+'\n'+m.base+'/stop   '+m.base+'/restart';
+ $('#snapurl').textContent='http://'+j.ip+'/api/snapshot.bmp';
+ if(j.rtsp&&document.activeElement!==$('#ruser')&&document.activeElement!==$('#rpass')){$('#ruser').value=j.rtsp.user||'';$('#rpass').placeholder=j.rtsp.has_pass?'password (stored)':'password'}
+ $('#ffcmd').textContent='ffmpeg -re -i sound.mp3 -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
+ $('#ffmic').textContent='ffmpeg -f dshow -i audio="Microphone" -ar 8000 -ac 1 -f s16le tcp://'+j.ip+':8093';
+ $('#haex').textContent='action: mqtt.publish\ndata:\n  topic: '+m.base+'/play\n  payload: doorbell';
+ $('#mtop').textContent=m.base+'/status        online / offline\n'+m.base+'/<key>/set     commands\n'+m.base+'/play          <- sound name\n'+m.base+'/stop   '+m.base+'/restart';
  if(!busy){$('#men').checked=!!m.enabled;$('#mhost').value=m.host;$('#mport').value=m.port;$('#muser').value=m.user;
-  $('#mpass').placeholder=m.has_pass?T('heslo (uloženo – prázdné = beze změny)','password (stored – empty = keep)'):T('heslo','password')}
- $('#mstat').textContent=EN?(m.connected?'connected':m.enabled?m.status:'disabled'):m.status;$('#mstat').style.color=m.connected?'var(--ok)':m.enabled?'var(--bad)':'var(--mut)';
- let h='';j.builtin.forEach(n=>h+=`<div class="snd"><span class="n">${esc(n)}</span><span class="tag">${T('vestavěný','built-in')}</span><button class="btn sec sm" onclick="play('${esc(n)}')">▶</button><button class="btn red sm" onclick="del('${esc(n)}',1)">✕</button></div>`);
+  $('#mpass').placeholder=m.has_pass?'password (stored – empty = keep)':'password'}
+ $('#mstat').textContent=m.connected?'connected':m.enabled?m.status:'disabled';$('#mstat').style.color=m.connected?'var(--ok)':m.enabled?'var(--bad)':'var(--mut)';
+ let h='';j.builtin.forEach(n=>h+=`<div class="snd"><span class="n">${esc(n)}</span><span class="tag">built-in</span><button class="btn sec sm" onclick="play('${esc(n)}')">▶</button><button class="btn red sm" onclick="del('${esc(n)}',1)">✕</button></div>`);
  j.user.forEach(u=>h+=`<div class="snd"><span class="n">${esc(u.n)}</span><span class="hint">${u.s} s</span><button class="btn sec sm" onclick="play('${esc(u.n)}')">▶</button><button class="btn red sm" onclick="del('${esc(u.n)}')">✕</button></div>`);
- $('#slist').innerHTML=h;$('#sfree').textContent=T('Volné místo pro vlastní zvuky: ','Free space for own sounds: ')+Math.round(j.free/1024)+' kB (≈ '+Math.max(0,Math.floor((j.free-8192)/4000))+' s)';
+ $('#slist').innerHTML=h;$('#sfree').textContent='Free space for own sounds: '+Math.round(j.free/1024)+' kB (≈ '+Math.max(0,Math.floor((j.free-8192)/4000))+' s)';
  $('#yfw').textContent=j.fw;$('#yip').textContent=j.ip+' / '+j.id;$('#yup').textContent=fmtUp(j.uptime);$('#ymem').textContent=Math.round(j.mem_free_kb/1024)+' MB';
- const pw=j.auth=='pass';$('#pstate').textContent=pw?T('zapnuto','on'):T('vypnuto – přístup bez hesla','off – no password');$('#pstate').style.color=pw?'var(--ok)':'var(--mut)';
+ const pw=j.auth=='pass';$('#pstate').textContent=pw?'on':'off – no password';$('#pstate').style.color=pw?'var(--ok)':'var(--mut)';
  $('#pold').classList.toggle('hide',!pw);$('#poff').classList.toggle('hide',!pw);$('#yout').classList.toggle('hide',!pw);
- if(j.qr){$('#qst').textContent=j.qr.running?T('hledám QR kód…','scanning…'):(j.qr.status=='idle'?'–':j.qr.status);$('#qgo').disabled=!!j.qr.running}
- $('#pgo').textContent=pw?T('Změnit heslo','Change password'):T('Zapnout heslo','Turn password on')}
-async function play(n){const r=await fetch('/api/play?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});if(r.ok)toast('▶ '+n);else toast(T('nelze přehrát','cannot play'),1)}
-async function del(n,b){if(!confirm(T('Smazat zvuk ','Delete sound ')+n+'?'+(b?T(' (vestavěný – půjde obnovit)',' (built-in – can be restored)'):'')))return;const r=await fetch('/api/delete?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});const j=await r.json();j.ok?toast(T('Smazáno','Deleted')):toast(em(j),1);load()}
-function slug(s){return s.replace(/\.[^.]+$/,'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,40)}
+ if(j.qr){$('#qst').textContent=j.qr.running?'scanning…':(j.qr.status=='idle'?'–':j.qr.status);$('#qgo').disabled=!!j.qr.running}
+ $('#pgo').textContent=pw?'Change password':'Turn password on';
+ const sdm=p['record.sd_mounted']=='1';
+ $('#rsd').textContent=sdm?'mounted':'not mounted';
+ $('#rsd').style.color=sdm?'var(--ok)':'var(--mut)';
+ $('#rspace').textContent=sdm?(p['record.sd_free_mb']+' / '+p['record.sd_total_mb']+' MB'):'–';
+ $('#rst').textContent=p['record.state']||'–';
+ const kb=Math.round((Number(p['record.bytes'])||0)/1024);
+ $('#rfile').textContent=(p['record.file']&&p['record.file']!='none')?(p['record.file']+' ('+(kb>1024?(kb/1024).toFixed(1)+' MB':kb+' kB')+')'):'–';
+ const mot=p['motion.state']=='motion';
+ $('#rmot').textContent=mot?'motion detected':'clear';
+ $('#rmot').style.color=mot?'var(--bad)':'var(--ok)'}
+async function play(n){const r=await fetch('/api/play?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});if(r.ok)toast('▶ '+n);else toast('cannot play',1)}
+async function del(n,b){if(!confirm('Delete sound '+n+'?'+(b?' (built-in – can be restored)':'')))return;const r=await fetch('/api/delete?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});const j=await r.json();j.ok?toast('Deleted'):toast(em(j),1);load()}
+function slug(s){return s.replace(/\.[^.]+$/,'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,40)}
 $('#ffile').onchange=async e=>{const f=e.target.files[0];pcm=null;$('#fsave').disabled=$('#fplay').disabled=true;if(!f)return;
- $('#fname').value=slug(f.name);$('#finfo').textContent=T('Převádím…','Converting…');
+ $('#fname').value=slug(f.name);$('#finfo').textContent='Converting…';
  try{const ab=await f.arrayBuffer();const AC=window.AudioContext||window.webkitAudioContext;const ac=new AC();const buf=await ac.decodeAudioData(ab);if(ac.close)ac.close();
   const dur=Math.min(buf.duration,S?S.max_sec:20);const len=Math.ceil(dur*8000);
   const oc=new OfflineAudioContext(1,len,8000);const src=oc.createBufferSource();src.buffer=buf;src.connect(oc.destination);src.start();
   const out=(await oc.startRendering()).getChannelData(0);let pk=0;for(let i=0;i<out.length;i++)pk=Math.max(pk,Math.abs(out[i]));
   const g=$('#fnorm').checked&&pk>0.01?0.95/pk:1;pcm=new Int16Array(len);for(let i=0;i<len;i++)pcm[i]=Math.max(-32768,Math.min(32767,Math.round(out[i]*g*32767)));
-  $('#finfo').textContent=T('Připraveno: ','Ready: ')+dur.toFixed(1)+' s'+(buf.duration>dur?T(' (oříznuto z ',' (trimmed from ')+buf.duration.toFixed(1)+' s)':'')+T(', v kameře zabere ~',', uses ~')+Math.ceil(len/2/1024)+' kB';$('#fsave').disabled=$('#fplay').disabled=false}
- catch(err){$('#finfo').textContent=T('Soubor nelze přečíst: ','Cannot read file: ')+err}};
+  $('#finfo').textContent='Ready: '+dur.toFixed(1)+' s'+(buf.duration>dur?' (trimmed from '+buf.duration.toFixed(1)+' s)':'')+', uses ~'+Math.ceil(len/2/1024)+' kB';$('#fsave').disabled=$('#fplay').disabled=false}
+ catch(err){$('#finfo').textContent='Cannot read file: '+err}};
 async function sendPcm(url){const r=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:pcm.buffer});return await r.json().catch(()=>({}))}
-$('#fplay').onclick=async()=>{const j=await sendPcm('/api/playraw');j.ok?toast(T('▶ přehrávám','▶ playing')):toast(em(j),1)};
-$('#fsave').onclick=async()=>{const n=$('#fname').value.trim();if(!/^[a-zA-Z0-9_-]{1,40}$/.test(n)){toast(T('Neplatný název','Invalid name'),1);return}
- $('#fsave').disabled=true;const j=await sendPcm('/api/sound?name='+n);$('#fsave').disabled=false;if(j.ok){toast(T('Uloženo: ','Saved: ')+n);load()}else toast(em(j),1)};
+$('#fplay').onclick=async()=>{const j=await sendPcm('/api/playraw');j.ok?toast('▶ playing'):toast(em(j),1)};
+$('#fsave').onclick=async()=>{const n=$('#fname').value.trim();if(!/^[a-zA-Z0-9_-]{1,40}$/.test(n)){toast('Invalid name',1);return}
+ $('#fsave').disabled=true;const j=await sendPcm('/api/sound?name='+n);$('#fsave').disabled=false;if(j.ok){toast('Saved: '+n);load()}else toast(em(j),1)};
 $('#men').onchange=()=>busy=1;['#mhost','#mport','#muser','#mpass'].forEach(s=>$(s).oninput=()=>busy=1);
 $('#msave').onclick=async()=>{const j=await api('mqtt',{enabled:$('#men').checked?1:0,host:$('#mhost').value.trim(),port:$('#mport').value||1883,user:$('#muser').value.trim(),pass:$('#mpass').value});
- if(j.ok){toast(T('Uloženo, připojuji…','Saved, connecting…'));$('#mpass').value='';busy=0;setTimeout(load,3000)}};
-$('#mclr').onclick=async()=>{if(!confirm(T('Smazat uložené MQTT heslo?','Delete the stored MQTT password?')))return;const j=await api('mqtt',{enabled:$('#men').checked?1:0,host:$('#mhost').value,port:$('#mport').value,user:$('#muser').value,clearpass:1});if(j.ok){toast(T('Heslo smazáno','Password deleted'));busy=0;load()}};
+ if(j.ok){toast('Saved, connecting…');$('#mpass').value='';busy=0;setTimeout(load,3000)}};
+$('#mclr').onclick=async()=>{if(!confirm('Delete the stored MQTT password?'))return;const j=await api('mqtt',{enabled:$('#men').checked?1:0,host:$('#mhost').value,port:$('#mport').value,user:$('#muser').value,clearpass:1});if(j.ok){toast('Password deleted');busy=0;load()}};
 async function snap(){try{const r=await fetch('/api/frame',{credentials:'same-origin'});if(!r.ok)return;const b=new Uint8Array(await r.arrayBuffer());
  const W=640,H=360,cv=$('#cv'),cx=cv.getContext('2d'),im=cx.createImageData(W,H),d=im.data,U=W*H;
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const Y=b[y*W+x],i=U+(y>>1)*W+(x&~1),u=b[i]-128,v=b[i+1]-128,o=(y*W+x)*4;
   d[o]=Y+1.402*v;d[o+1]=Y-0.344*u-0.714*v;d[o+2]=Y+1.772*u;d[o+3]=255}cx.putImageData(im,0,0)}catch(e){}}
 $('#cvb').onclick=snap;setInterval(()=>{if($('#cva').checked&&!document.hidden)snap()},1000);
-$('#qgo').onclick=async()=>{const j=await api('qr');if(j.ok){toast(T('Hledám QR kód…','Scanning for QR code…'));load()}};
+$('#qgo').onclick=async()=>{const j=await api('qr');if(j.ok){toast('Scanning for QR code…');load()}};
 $('#qno').onclick=async()=>{await api('qr_cancel');load()};
-$('#srest').onclick=async()=>{const j=await api('restore_sounds');if(j.ok){toast(T('Vestavěné zvuky obnoveny','Built-in sounds restored'));load()}};
-$('#ynsave').onclick=async()=>{const j=await api('name',{name:$('#yname').value.trim()});if(j.ok){toast(T('Název uložen','Name saved'));load()}};
-$('#pgo').onclick=async()=>{const n=$('#pnew').value;if(n.length<6){toast(EN?ERR.short:'Heslo musí mít aspoň 6 znaků',1);return}
- const j=await api('password',{old:$('#pold').value,new:n});if(j.ok){toast(T('Heslo nastaveno','Password set'));$('#pold').value=$('#pnew').value='';showLogin(0)}};
-$('#poff').onclick=async()=>{if(!confirm(T('Vypnout heslo? Stránku pak může otevřít kdokoli v síti.','Turn the password off? Anyone on the network can then open this page.')))return;
- const j=await api('password',{old:$('#pold').value,new:''});if(j.ok){toast(T('Heslo vypnuto','Password off'));$('#pold').value='';load()}};
-$('#yrst').onclick=async()=>{if(confirm(T('Restartovat kameru?','Restart the camera?'))){await api('restart');toast(T('Restartuji…','Restarting…'))}};
-$('#ydef').onclick=async()=>{if(confirm(T('Vrátit nastavení obrazu na výchozí a restartovat?','Reset image settings to defaults and restart?'))){await api('defaults');toast(T('Restartuji…','Restarting…'))}};
+$('#srest').onclick=async()=>{const j=await api('restore_sounds');if(j.ok){toast('Built-in sounds restored');load()}};
+$('#ynsave').onclick=async()=>{const j=await api('name',{name:$('#yname').value.trim()});if(j.ok){toast('Name saved');load()}};
+$('#pgo').onclick=async()=>{const n=$('#pnew').value;if(n.length<6){toast('Password must have at least 6 characters',1);return}
+ const j=await api('password',{old:$('#pold').value,new:n});if(j.ok){toast('Password set');$('#pold').value=$('#pnew').value='';showLogin(0)}};
+$('#poff').onclick=async()=>{if(!confirm('Turn the password off? Anyone on the network can then open this page.'))return;
+ const j=await api('password',{old:$('#pold').value,new:''});if(j.ok){toast('Password off');$('#pold').value='';load()}};
+$('#yrst').onclick=async()=>{if(confirm('Restart the camera?')){await api('restart');toast('Restarting…')}};
+$('#ydef').onclick=async()=>{if(confirm('Reset image settings to defaults and restart?')){await api('defaults');toast('Restarting…')}};
 $('#yout').onclick=async()=>{await api('logout');showLogin(0)};
 $('#ofile').onchange=e=>{$('#ogo').disabled=!e.target.files[0]};
-$('#ogo').onclick=()=>{const f=$('#ofile').files[0];if(!f||!confirm(T('Nahrát firmware ','Upload firmware ')+f.name+'?'))return;$('#ogo').disabled=true;
- const x=new XMLHttpRequest();x.open('POST','/api/ota');x.upload.onprogress=e=>{if(e.lengthComputable){$('#obar').style.width=(e.loaded/e.total*100)+'%';$('#oinfo').textContent=T('Nahrávám ','Uploading ')+Math.round(e.loaded/e.total*100)+' %'}};
- x.upload.onload=()=>$('#oinfo').textContent=T('Ověřuji a zapisuji do flash (~30 s), nevypínej kameru…','Verifying and writing flash (~30 s), do not power off…');
- x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}if(j.ok){$('#oinfo').textContent=T('Hotovo ✓ kamera se restartuje, stránka se za minutu obnoví.','Done ✓ the camera restarts, the page reloads in a minute.');setTimeout(()=>location.reload(),70000)}else{$('#oinfo').textContent=T('Chyba: ','Error: ')+(em(j)||j.log||x.status);$('#ogo').disabled=false}};
- x.onerror=()=>{$('#oinfo').textContent=T('Spojení přerušeno','Connection lost');$('#ogo').disabled=false};x.send(f)};
-i18n();load();snap();setInterval(()=>{if(!document.hidden&&!$('#login').classList.contains('show'))load()},5000);
+$('#rsave').onclick=async()=>{const j=await api('rtsp_auth',{user:$('#ruser').value.trim(),pass:$('#rpass').value});if(j.ok){toast('RTSP auth saved');$('#rpass').value='';load()}};
+$('#rclr').onclick=async()=>{const j=await api('rtsp_auth',{clear:1});if(j.ok){toast('RTSP auth disabled');$('#ruser').value='';$('#rpass').value='';load()}};
+async function loadRecs(){const j=await req('records');if(!j.ok)return;
+ if(!j.mounted){$('#rlist').innerHTML='<p class="hint">SD card is not mounted.</p>';return}
+ if(!j.files||!j.files.length){$('#rlist').innerHTML='<p class="hint">No recordings.</p>';return}
+ j.files.sort((a,b)=>b.t-a.t);
+ let h='';j.files.forEach(f=>{const mb=(f.s/(1024*1024)).toFixed(1);
+  h+=`<div class="snd"><span class="n">${esc(f.n)}</span><span class="hint">${mb} MB${f.a?' · ●':''}</span>`+
+   `<a class="btn sec sm" href="/api/record_dl?name=${encodeURIComponent(f.n)}">⬇</a>`+
+   `${f.a?'':`<button class="btn red sm" onclick="recDel('${esc(f.n)}')">✕</button>`}</div>`});
+ $('#rlist').innerHTML=h}
+async function recDel(n){if(!confirm('Delete recording '+n+'?'))return;
+ const r=await fetch('/api/record_del?name='+encodeURIComponent(n),{method:'POST',credentials:'same-origin'});
+ const j=await r.json();j.ok?toast('Deleted'):toast(em(j),1);loadRecs();load()}
+$('#rref').onclick=loadRecs;
+$('#sdm').onclick=async()=>{const j=await api('sd_mount');if(j.ok){toast('SD card mounted');load();loadRecs()}};
+$('#sdu').onclick=async()=>{if(!confirm('Stop recording and unmount SD card?'))return;
+ const j=await api('sd_unmount');if(j.ok){toast('SD card unmounted');load();loadRecs()}};
+$$('nav button[data-t="record"]').forEach(b=>b.addEventListener('click',loadRecs));
+$('#ogo').onclick=()=>{const f=$('#ofile').files[0];if(!f||!confirm('Upload firmware '+f.name+'?'))return;$('#ogo').disabled=true;
+ const x=new XMLHttpRequest();x.open('POST','/api/ota');x.upload.onprogress=e=>{if(e.lengthComputable){$('#obar').style.width=(e.loaded/e.total*100)+'%';$('#oinfo').textContent='Uploading '+Math.round(e.loaded/e.total*100)+' %'}};
+ x.upload.onload=()=>$('#oinfo').textContent='Verifying and writing flash (~30 s), do not power off…';
+ x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(e){}if(j.ok){$('#oinfo').textContent='Done ✓ the camera restarts, the page reloads in a minute.';setTimeout(()=>location.reload(),70000)}else{$('#oinfo').textContent='Error: '+(em(j)||j.log||x.status);$('#ogo').disabled=false}};
+ x.onerror=()=>{$('#oinfo').textContent='Connection lost';$('#ogo').disabled=false};x.send(f)};
+load();snap();setInterval(()=>{if(!document.hidden&&!$('#login').classList.contains('show'))load()},5000);
 </script></body></html>

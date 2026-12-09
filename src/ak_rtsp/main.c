@@ -22,6 +22,9 @@
 #endif
 #include "night.h"
 #include "control.h"
+#include "recorder.h"
+#include "motion.h"
+#include "ntp.h"
 #include "ota.h"
 #include "speaker.h"
 #include "mqtt.h"
@@ -275,6 +278,9 @@ int main(int argc, char **argv)
     if (venc_activate()          < 0) goto err;
 
     night_start();  /* needs AE samples flowing, so start after ae_start() */
+    ntp_start();
+    motion_start();
+    recorder_start();
     control_load_config();  /* LEO 2026-11-24: persistent settings (port 8091 SAVE) */
     ota_start();            /* LEO 2026-11-24: network firmware update, port 8092 */
 
@@ -353,6 +359,9 @@ int main(int argc, char **argv)
     close(server_fd);
 
 err:
+    recorder_stop();
+    motion_stop();
+    ntp_stop();
     night_stop();
 #ifdef AEC_CUSTOM
     aec_custom_stop();

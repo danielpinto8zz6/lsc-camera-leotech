@@ -247,24 +247,38 @@ static int mq_read(unsigned char **out, size_t *olen, int timeout_ms)
 }
 
 /* ---------------- HA mapping ---------------- */
-static const char *map_to_cz(const char *key, const char *v)
+static const char *map_val(const char *key, const char *v)
 {
-    if (!strcmp(key, "rezim")) return !strcmp(v, "day") ? "den" : !strcmp(v, "night") ? "noc" : "auto";
-    if (!strcmp(key, "ir"))    return !strcmp(v, "on") ? "zap" : !strcmp(v, "off") ? "vyp" : "auto";
-    if (!strcmp(key, "stav"))  return !strcmp(v, "night") ? "noc" : "den";
-    if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror") || !strcmp(key, "ir_stav"))
+    if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror") ||
+        !strcmp(key, "ir_state") || !strcmp(key, "sd_record") ||
+        !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion"))
         return !strcmp(v, "on") ? "ON" : "OFF";
+    if (!strcmp(key, "motion"))
+        return !strcmp(v, "motion") ? "ON" : "OFF";
     return v;
 }
 
 typedef struct { const char *key, *param; } state_map_t;
 static const state_map_t g_states[] = {
-    { "rezim",   "night.mode" }, { "stav",   "night.state" },
-    { "ir",      "ir.led" },     { "ir_stav", "ir.state" },
-    { "led",     "led.state" },  { "flip",   "image.flip" },
-    { "mirror",  "image.mirror" },{ "volume", "audio.volume" },
-    { "jas",     "isp.brightness" }, { "kontrast", "isp.contrast" },
-    { "sytost",  "isp.saturation" }, { "ostrost",  "isp.sharpness" },
+    { "mode",               "night.mode" },
+    { "day_night",          "night.state" },
+    { "ir",                 "ir.led" },
+    { "ir_state",           "ir.state" },
+    { "led",                "led.state" },
+    { "flip",               "image.flip" },
+    { "mirror",             "image.mirror" },
+    { "volume",             "audio.volume" },
+    { "brightness",         "isp.brightness" },
+    { "contrast",           "isp.contrast" },
+    { "saturation",         "isp.saturation" },
+    { "sharpness",          "isp.sharpness" },
+    { "sd_record",          "record.enabled" },
+    { "sd_state",           "record.state" },
+    { "sd_free",            "record.sd_free_mb" },
+    { "motion",             "motion.state" },
+    { "motion_enable",      "motion.enabled" },
+    { "record_on_motion",   "record.on_motion" },
+    { "motion_sensitivity", "motion.sensitivity" },
 };
 #define N_STATES (sizeof g_states / sizeof g_states[0])
 static char g_last[N_STATES][24];
@@ -274,10 +288,10 @@ static void publish_states(int force)
     char v[64], topic[64];
     for (size_t i = 0; i < N_STATES; i++) {
         if (control_api_get(g_states[i].param, v, sizeof v) != 0) continue;
-        const char *cz = map_to_cz(g_states[i].key, v);
-        if (!force && !strcmp(g_last[i], cz)) continue;
+        const char *val = map_val(g_states[i].key, v);
+        if (!force && !strcmp(g_last[i], val)) continue;
         snprintf(topic, sizeof topic, "%s/%s", g_base, g_states[i].key);
-        if (mq_publish(topic, cz, 1) == 0) snprintf(g_last[i], sizeof g_last[i], "%s", cz);
+        if (mq_publish(topic, val, 1) == 0) snprintf(g_last[i], sizeof g_last[i], "%s", val);
     }
 }
 
@@ -289,7 +303,7 @@ static void disc(const char *comp, const char *obj, const char *extra)
     snprintf(topic, sizeof topic, "homeassistant/%s/lsc_%s/%s/config", comp, g_id, obj);
     snprintf(p, 1400,
         "{\"uniq_id\":\"lsc_%s_%s\",\"obj_id\":\"lsc_%s_%s\",\"avty_t\":\"%s/status\",%s,"
-        "\"dev\":{\"ids\":[\"lsc_%s\"],\"name\":\"%s\",\"mf\":\"LSC / leotech.cz\","
+        "\"dev\":{\"ids\":[\"lsc_%s\"],\"name\":\"%s\",\"mf\":\"LSC\","
         "\"mdl\":\"LSC Smart Connect 3215672 (ak_rtsp)\",\"sw\":\"%s\",\"cu\":\"http://%s/\"}}",
         g_id, obj, g_id, obj, g_base, extra, g_id, c.name, build_version_string(), g_ip);
     mq_publish(topic, p, 1);
@@ -301,35 +315,49 @@ static void publish_discovery(void)
     char e[640];
 #define ST(k)  "\"stat_t\":\"%s/" k "\""
 #define CMD(k) "\"cmd_t\":\"%s/" k "/set\""
-    snprintf(e, sizeof e, "\"name\":\"Režim den/noc\",\"ic\":\"mdi:theme-light-dark\"," ST("rezim") "," CMD("rezim") ",\"ops\":[\"auto\",\"den\",\"noc\"]", g_base, g_base);
-    disc("select", "rezim", e);
-    snprintf(e, sizeof e, "\"name\":\"IR přísvit\",\"ic\":\"mdi:led-on\"," ST("ir") "," CMD("ir") ",\"ops\":[\"auto\",\"zap\",\"vyp\"]", g_base, g_base);
+    snprintf(e, sizeof e, "\"name\":\"Day / night mode\",\"ic\":\"mdi:theme-light-dark\"," ST("mode") "," CMD("mode") ",\"ops\":[\"auto\",\"day\",\"night\"]", g_base, g_base);
+    disc("select", "mode", e);
+    snprintf(e, sizeof e, "\"name\":\"IR illuminator\",\"ic\":\"mdi:led-on\"," ST("ir") "," CMD("ir") ",\"ops\":[\"auto\",\"on\",\"off\"]", g_base, g_base);
     disc("select", "ir", e);
-    snprintf(e, sizeof e, "\"name\":\"Stavová LED\",\"ic\":\"mdi:led-variant-on\"," ST("led") "," CMD("led"), g_base, g_base);
+    snprintf(e, sizeof e, "\"name\":\"Status LED\",\"ic\":\"mdi:led-variant-on\"," ST("led") "," CMD("led"), g_base, g_base);
     disc("switch", "led", e);
-    snprintf(e, sizeof e, "\"name\":\"Otočit obraz\",\"ic\":\"mdi:flip-vertical\"," ST("flip") "," CMD("flip"), g_base, g_base);
+    snprintf(e, sizeof e, "\"name\":\"Flip image\",\"ic\":\"mdi:flip-vertical\"," ST("flip") "," CMD("flip"), g_base, g_base);
     disc("switch", "flip", e);
-    snprintf(e, sizeof e, "\"name\":\"Zrcadlit obraz\",\"ic\":\"mdi:flip-horizontal\"," ST("mirror") "," CMD("mirror"), g_base, g_base);
+    snprintf(e, sizeof e, "\"name\":\"Mirror image\",\"ic\":\"mdi:flip-horizontal\"," ST("mirror") "," CMD("mirror"), g_base, g_base);
     disc("switch", "mirror", e);
-    snprintf(e, sizeof e, "\"name\":\"Hlasitost\",\"ic\":\"mdi:volume-high\"," ST("volume") "," CMD("volume") ",\"min\":0,\"max\":200,\"step\":5,\"unit_of_meas\":\"%%\",\"mode\":\"slider\"", g_base, g_base);
+    snprintf(e, sizeof e, "\"name\":\"SD recording\",\"ic\":\"mdi:record-rec\"," ST("sd_record") "," CMD("sd_record"), g_base, g_base);
+    disc("switch", "sd_record", e);
+    snprintf(e, sizeof e, "\"name\":\"SD recording state\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:sd\"," ST("sd_state"), g_base);
+    disc("sensor", "sd_state", e);
+    snprintf(e, sizeof e, "\"name\":\"SD free space\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:micro-sd\",\"unit_of_meas\":\"MB\"," ST("sd_free"), g_base);
+    disc("sensor", "sd_free", e);
+    snprintf(e, sizeof e, "\"name\":\"Motion\",\"dev_cla\":\"motion\",\"ic\":\"mdi:motion-sensor\"," ST("motion"), g_base);
+    disc("binary_sensor", "motion", e);
+    snprintf(e, sizeof e, "\"name\":\"Motion detection\",\"ic\":\"mdi:motion-sensor\"," ST("motion_enable") "," CMD("motion_enable"), g_base, g_base);
+    disc("switch", "motion_enable", e);
+    snprintf(e, sizeof e, "\"name\":\"Record on motion\",\"ic\":\"mdi:video-marker\"," ST("record_on_motion") "," CMD("record_on_motion"), g_base, g_base);
+    disc("switch", "record_on_motion", e);
+    snprintf(e, sizeof e, "\"name\":\"Motion sensitivity\",\"ent_cat\":\"config\",\"ic\":\"mdi:tune\"," ST("motion_sensitivity") "," CMD("motion_sensitivity") ",\"min\":1,\"max\":100,\"step\":1,\"mode\":\"slider\"", g_base, g_base);
+    disc("number", "motion_sensitivity", e);
+    snprintf(e, sizeof e, "\"name\":\"Volume\",\"ic\":\"mdi:volume-high\"," ST("volume") "," CMD("volume") ",\"min\":0,\"max\":200,\"step\":5,\"unit_of_meas\":\"%%\",\"mode\":\"slider\"", g_base, g_base);
     disc("number", "volume", e);
-    static const char *isp[4][2] = { {"jas","Jas"}, {"kontrast","Kontrast"}, {"sytost","Sytost barev"}, {"ostrost","Ostrost"} };
+    static const char *isp[4][2] = { {"brightness","Brightness"}, {"contrast","Contrast"}, {"saturation","Saturation"}, {"sharpness","Sharpness"} };
     for (int i = 0; i < 4; i++) {
         snprintf(e, sizeof e, "\"name\":\"%s\",\"ent_cat\":\"config\",\"stat_t\":\"%s/%s\",\"cmd_t\":\"%s/%s/set\",\"min\":-50,\"max\":50,\"step\":1,\"mode\":\"slider\"",
                  isp[i][1], g_base, isp[i][0], g_base, isp[i][0]);
         disc("number", isp[i][0], e);
     }
-    snprintf(e, sizeof e, "\"name\":\"Den/noc\",\"ic\":\"mdi:weather-night\"," ST("stav"), g_base);
-    disc("sensor", "stav", e);
-    snprintf(e, sizeof e, "\"name\":\"IR přísvit svítí\",\"ic\":\"mdi:lightbulb-night\",\"dev_cla\":\"light\"," ST("ir_stav"), g_base);
-    disc("binary_sensor", "ir_stav", e);
+    snprintf(e, sizeof e, "\"name\":\"Day/night\",\"ic\":\"mdi:weather-night\"," ST("day_night"), g_base);
+    disc("sensor", "day_night", e);
+    snprintf(e, sizeof e, "\"name\":\"IR illuminator active\",\"ic\":\"mdi:lightbulb-night\",\"dev_cla\":\"light\"," ST("ir_state"), g_base);
+    disc("binary_sensor", "ir_state", e);
     snprintf(e, sizeof e, "\"name\":\"Firmware\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:chip\"," ST("fw"), g_base);
     disc("sensor", "fw", e);
-    snprintf(e, sizeof e, "\"name\":\"IP adresa\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:ip-network\"," ST("ip"), g_base);
+    snprintf(e, sizeof e, "\"name\":\"IP address\",\"ent_cat\":\"diagnostic\",\"ic\":\"mdi:ip-network\"," ST("ip"), g_base);
     disc("sensor", "ip", e);
-    snprintf(e, sizeof e, "\"name\":\"Zastavit zvuk\",\"ic\":\"mdi:stop\",\"cmd_t\":\"%s/stop\"", g_base);
+    snprintf(e, sizeof e, "\"name\":\"Stop sound\",\"ic\":\"mdi:stop\",\"cmd_t\":\"%s/stop\"", g_base);
     disc("button", "stop", e);
-    snprintf(e, sizeof e, "\"name\":\"Restart kamery\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\",\"cmd_t\":\"%s/restart\"", g_base);
+    snprintf(e, sizeof e, "\"name\":\"Restart camera\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\",\"cmd_t\":\"%s/restart\"", g_base);
     disc("button", "restart", e);
 
     /* one button per sound (built-in + user) */
@@ -342,8 +370,8 @@ static void publish_discovery(void)
         snprintf(names[n++], 44, "%s", t);
     }
     for (int i = 0; i < n; i++) {
-        char obj[56]; snprintf(obj, sizeof obj, "zvuk_%s", names[i]);
-        snprintf(e, sizeof e, "\"name\":\"Zvuk %s\",\"ic\":\"mdi:bullhorn\",\"cmd_t\":\"%s/play\",\"pl_prs\":\"%s\"", names[i], g_base, names[i]);
+        char obj[56]; snprintf(obj, sizeof obj, "sound_%s", names[i]);
+        snprintf(e, sizeof e, "\"name\":\"Sound %s\",\"ic\":\"mdi:bullhorn\",\"cmd_t\":\"%s/play\",\"pl_prs\":\"%s\"", names[i], g_base, names[i]);
         disc("button", obj, e);
     }
     /* remove buttons of deleted sounds */
@@ -351,7 +379,7 @@ static void publish_discovery(void)
         int found = 0;
         for (int j = 0; j < n; j++) if (!strcmp(g_pub_sounds[i], names[j])) { found = 1; break; }
         if (!found) {
-            char topic[128]; snprintf(topic, sizeof topic, "homeassistant/button/lsc_%s/zvuk_%s/config", g_id, g_pub_sounds[i]);
+            char topic[128]; snprintf(topic, sizeof topic, "homeassistant/button/lsc_%s/sound_%s/config", g_id, g_pub_sounds[i]);
             mq_publish(topic, "", 1);
         }
     }
@@ -361,6 +389,22 @@ static void publish_discovery(void)
     char t[64];
     snprintf(t, sizeof t, "%s/fw", g_base); mq_publish(t, build_version_string(), 1);
     snprintf(t, sizeof t, "%s/ip", g_base); mq_publish(t, net_ip_string(), 1);
+
+    /* Clear any previously retained Czech discovery entities */
+    static const char *old_disc[][2] = {
+        { "select", "rezim" }, { "sensor", "stav" }, { "binary_sensor", "ir_stav" },
+        { "number", "jas" }, { "number", "kontrast" }, { "number", "sytost" },
+        { "number", "ostrost" }, { "switch", "nahravani" }, { "sensor", "sd_stav" },
+        { "sensor", "sd_volno" }, { "binary_sensor", "pohyb" },
+        { "switch", "detekce_pohybu" }, { "switch", "zaznam_pohyb" },
+        { "number", "citlivost_pohybu" },
+    };
+    for (size_t i = 0; i < sizeof(old_disc) / sizeof(old_disc[0]); i++) {
+        char ot[128];
+        snprintf(ot, sizeof ot, "homeassistant/%s/lsc_%s/%s/config", old_disc[i][0], g_id, old_disc[i][1]);
+        mq_publish(ot, "", 1);
+    }
+
     publish_states(1);
 #undef ST
 #undef CMD
@@ -389,12 +433,13 @@ static void handle_cmd(const char *topic, const char *payload)
     memcpy(key, k, sl - k); key[sl - k] = 0;
     const char *param = NULL, *val = payload;
     for (size_t i = 0; i < N_STATES; i++) if (!strcmp(g_states[i].key, key)) param = g_states[i].param;
-    if (!param || !strcmp(key, "stav") || !strcmp(key, "ir_stav")) return;
-    if (!strcmp(key, "rezim")) val = !strcmp(payload, "den") ? "day" : !strcmp(payload, "noc") ? "night" : "auto";
-    else if (!strcmp(key, "ir")) val = !strcmp(payload, "zap") ? "on" : !strcmp(payload, "vyp") ? "off" : "auto";
-    else if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror")) val = !strcmp(payload, "ON") ? "on" : "off";
+    if (!param || !strcmp(key, "day_night") || !strcmp(key, "ir_state") || !strcmp(key, "sd_state") || !strcmp(key, "sd_free") || !strcmp(key, "motion")) return;
+    if (!strcmp(key, "led") || !strcmp(key, "flip") || !strcmp(key, "mirror") ||
+        !strcmp(key, "sd_record") || !strcmp(key, "motion_enable") || !strcmp(key, "record_on_motion"))
+        val = !strcmp(payload, "ON") ? "on" : "off";
     char num[16];
-    if (!strcmp(key, "volume") || !strcmp(key, "jas") || !strcmp(key, "kontrast") || !strcmp(key, "sytost") || !strcmp(key, "ostrost")) {
+    if (!strcmp(key, "volume") || !strcmp(key, "brightness") || !strcmp(key, "contrast") ||
+        !strcmp(key, "saturation") || !strcmp(key, "sharpness") || !strcmp(key, "motion_sensitivity")) {
         snprintf(num, sizeof num, "%d", (int)atof(payload)); val = num;
     }
     control_api_set(param, val, 1);
@@ -407,12 +452,12 @@ static int mq_connect(const mqtt_cfg_t *c)
     struct addrinfo hints = { 0 }, *res = NULL;
     hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
     char port[8]; snprintf(port, sizeof port, "%d", c->port);
-    if (getaddrinfo(c->host, port, &hints, &res) != 0 || !res) { snprintf(g_err, sizeof g_err, "nelze přeložit %s", c->host); return -1; }
+    if (getaddrinfo(c->host, port, &hints, &res) != 0 || !res) { snprintf(g_err, sizeof g_err, "cannot resolve %s", c->host); return -1; }
     g_sock = socket(AF_INET, SOCK_STREAM, 0);
     struct timeval tv = { 5, 0 };
     setsockopt(g_sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     if (connect(g_sock, res->ai_addr, res->ai_addrlen) != 0) {
-        snprintf(g_err, sizeof g_err, "broker nedostupný (%s)", strerror(errno));
+        snprintf(g_err, sizeof g_err, "broker unreachable (%s)", strerror(errno));
         freeaddrinfo(res); close(g_sock); g_sock = -1; return -1;
     }
     freeaddrinfo(res);
@@ -433,10 +478,10 @@ static int mq_connect(const mqtt_cfg_t *c)
     if (mq_packet(0x10, b, o)) goto fail;
     unsigned char *pl = NULL; size_t pll = 0;
     int t = mq_read(&pl, &pll, 8000);
-    if (t != 0x20 || pll < 2) { free(pl); snprintf(g_err, sizeof g_err, "broker neodpověděl"); goto fail2; }
+    if (t != 0x20 || pll < 2) { free(pl); snprintf(g_err, sizeof g_err, "no response from broker"); goto fail2; }
     int rc = pl[1]; free(pl);
     if (rc) {
-        snprintf(g_err, sizeof g_err, rc == 4 || rc == 5 ? "špatné jméno/heslo (rc %d)" : "odmítnuto (rc %d)", rc);
+        snprintf(g_err, sizeof g_err, rc == 4 || rc == 5 ? "bad username/password (rc %d)" : "rejected (rc %d)", rc);
         goto fail2;
     }
     mq_publish(will, "online", 1);
@@ -448,7 +493,7 @@ static int mq_connect(const mqtt_cfg_t *c)
     mq_subscribe(5, "homeassistant/status");
     return 0;
 fail:
-    snprintf(g_err, sizeof g_err, "chyba odesílání");
+    snprintf(g_err, sizeof g_err, "send error");
 fail2:
     close(g_sock); g_sock = -1;
     return -1;
@@ -462,7 +507,7 @@ static void *mqtt_loop(void *arg)
         mqtt_cfg_t c; mqtt_get_cfg(&c);
         g_reconnect = 0;
         if (!c.enabled || !c.host[0]) {
-            snprintf(g_err, sizeof g_err, c.enabled ? "není zadán server" : "vypnuto");
+            snprintf(g_err, sizeof g_err, c.enabled ? "server not set" : "disabled");
             while (!g_reconnect) sleep(1);
             continue;
         }
@@ -487,7 +532,7 @@ static void *mqtt_loop(void *arg)
             if (t < 0) {
                 /* timeout or error: distinguish via socket probe */
                 char x; ssize_t r = recv(g_sock, &x, 1, MSG_PEEK | MSG_DONTWAIT);
-                if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) { snprintf(g_err, sizeof g_err, "spojení přerušeno"); break; }
+                if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) { snprintf(g_err, sizeof g_err, "connection lost"); break; }
             } else if ((t & 0xF0) == 0x30 && pll >= 2) {
                 size_t tl = (size_t)pl[0] << 8 | pl[1];
                 size_t off = 2 + tl + (((t >> 1) & 3) ? 2 : 0);
@@ -500,12 +545,12 @@ static void *mqtt_loop(void *arg)
             }
             free(pl);
             long long now = now_ms();
-            if (now - last_state > 5000) {
+            if (now - last_state > 1000) {
                 int full = now - last_full > 300000;
                 publish_states(full); last_state = now;
                 if (full) last_full = now;
             }
-            if (now - g_last_tx_ms > 30000) { if (mq_packet(0xC0, NULL, 0)) { snprintf(g_err, sizeof g_err, "ping selhal"); break; } }
+            if (now - g_last_tx_ms > 30000) { if (mq_packet(0xC0, NULL, 0)) { snprintf(g_err, sizeof g_err, "ping failed"); break; } }
             (void)last_tx;
         }
         if (g_sock >= 0) {

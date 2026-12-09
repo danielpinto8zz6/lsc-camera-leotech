@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <smolrtsp.h>
 #include <smolrtsp/types/rtcp.h>
@@ -20,7 +21,48 @@
 #include "ak_rtsp.h"
 #include "ak_ioctls.h"
 #include "audio.h"
+#include "recorder.h"
 #include "rtsp.h"
+
+/* -------------------------------------------------------------------------
+ * Optional RTSP Basic authentication
+ * ------------------------------------------------------------------------- */
+static pthread_mutex_t g_auth_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_rtsp_user[48] = "";
+static char g_rtsp_pass[48] = "";
+
+void rtsp_set_auth(const char *user, const char *pass)
+{
+    pthread_mutex_lock(&g_auth_lock);
+    snprintf(g_rtsp_user, sizeof(g_rtsp_user), "%s", user ? user : "");
+    snprintf(g_rtsp_pass, sizeof(g_rtsp_pass), "%s", pass ? pass : "");
+    pthread_mutex_unlock(&g_auth_lock);
+}
+
+void rtsp_get_auth(char *user, size_t ucap, char *pass, size_t pcap)
+{
+    pthread_mutex_lock(&g_auth_lock);
+    if (user && ucap) snprintf(user, ucap, "%s", g_rtsp_user);
+    if (pass && pcap) snprintf(pass, pcap, "%s", g_rtsp_pass);
+    pthread_mutex_unlock(&g_auth_lock);
+}
+
+static size_t b64_encode(const uint8_t *in, size_t len, char *out, size_t cap)
+{
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < len && o + 4 < cap; i += 3) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (i + 1 < len) v |= (uint32_t)in[i + 1] << 8;
+        if (i + 2 < len) v |= (uint32_t)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 0x3F];
+        out[o++] = tbl[(v >> 12) & 0x3F];
+        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 0x3F] : '=';
+        out[o++] = (i + 2 < len) ? tbl[v & 0x3F] : '=';
+    }
+    out[o] = '\0';
+    return o;
+}
 
 /* -------------------------------------------------------------------------
  * Client connection context conforming to SmolRTSP_Controller interface
@@ -269,11 +311,31 @@ static void Client_unknown(VSelf, SmolRTSP_Context *ctx, const SmolRTSP_Request 
 static SmolRTSP_ControlFlow Client_before(VSelf, SmolRTSP_Context *ctx,
                                            const SmolRTSP_Request *req) {
     VSELF(Client);
-    (void)self; (void)ctx;
+    (void)self;
+    const char *method = CharSlice99_alloca_c_str(req->start_line.method);
     printf("[ak_rtsp] %s %s CSeq=%u\n",
-           CharSlice99_alloca_c_str(req->start_line.method),
+           method,
            CharSlice99_alloca_c_str(req->start_line.uri),
            req->cseq);
+
+    char user[48], pass[48];
+    rtsp_get_auth(user, sizeof(user), pass, sizeof(pass));
+    if (user[0] && pass[0] && strcmp(method, "OPTIONS") != 0) {
+        char creds[100], b64[160], expected[176];
+        int cl = snprintf(creds, sizeof(creds), "%s:%s", user, pass);
+        b64_encode((const uint8_t *)creds, (size_t)cl, b64, sizeof(b64));
+        snprintf(expected, sizeof(expected), "Basic %s", b64);
+
+        CharSlice99 auth_hdr;
+        bool ok = SmolRTSP_HeaderMap_find(
+            &req->header_map, CharSlice99_from_str("Authorization"), &auth_hdr);
+        if (!ok || strcmp(CharSlice99_alloca_c_str(auth_hdr), expected) != 0) {
+            smolrtsp_header(ctx, CharSlice99_from_str("WWW-Authenticate"),
+                            "Basic realm=\"ak_rtsp\"");
+            smolrtsp_respond(ctx, SMOLRTSP_STATUS_UNAUTHORIZED, "Unauthorized");
+            return SmolRTSP_ControlFlow_Break;
+        }
+    }
     return SmolRTSP_ControlFlow_Continue;
 }
 
@@ -351,8 +413,26 @@ void drain_venc_ring(void)
     req.chn_id = 0;
     req.len    = venc_max_frame_size(ENC_WIDTH, ENC_HEIGHT);
 
-    if (ioctl(g_chn0_fd, VENC_IOCTL_GET_STREAM, &req) == 0)
+    if (ioctl(g_chn0_fd, VENC_IOCTL_GET_STREAM, &req) == 0) {
+        if (recorder_is_active()) {
+            void *data = (char *)g_venc_virt + (req.frame_offset - g_venc_phys);
+            uint64_t ms_ts = (uint64_t)req.ts_hi << 32 | (uint64_t)(uint32_t)req.ts_lo;
+            recorder_push_video((const uint8_t *)data, (size_t)req.len,
+                                (uint32_t)ms_ts, req.frame_type_raw == FRAME_TYPE_I);
+        }
         ioctl(g_chn0_fd, VENC_IOCTL_RELEASE_STREAM, &req);
+    } else if (errno == EAGAIN || errno == EINTR) {
+        usleep(2000);
+    }
+
+    if (recorder_is_active()) {
+        int16_t pcm[AUDIO_PERIOD_SAMPLES];
+        size_t n_samples = 0;
+        for (int i = 0; i < 8; i++) {
+            if (audio_get_frame(pcm, AUDIO_PERIOD_SAMPLES, &n_samples) <= 0) break;
+            recorder_push_audio(pcm, n_samples);
+        }
+    }
 }
 
 static int send_video_frame(Client *client)
@@ -424,6 +504,11 @@ static int send_video_frame(Client *client)
         bitrate_window_frames   = 0;
     }
 
+    if (recorder_is_active()) {
+        recorder_push_video((const uint8_t *)data, (size_t)req.len,
+                            (uint32_t)ms_ts, req.frame_type_raw == FRAME_TYPE_I);
+    }
+
     send_frame_nalus(client, (uint8_t *)data, req.len, rtp_ts);
 
     if (ioctl(g_chn0_fd, VENC_IOCTL_RELEASE_STREAM, &req) < 0) {
@@ -457,12 +542,16 @@ static int send_video_frame(Client *client)
  * sending. */
 static void send_audio_frame(Client *client)
 {
-    if (!client->audio_rtp_transport) return;
+    int rec = recorder_is_active();
+    if (!client->audio_rtp_transport && !rec) return;
 
     static int16_t pcm[AUDIO_PERIOD_SAMPLES];
     size_t n_samples = 0;
     int got = audio_get_frame(pcm, AUDIO_PERIOD_SAMPLES, &n_samples);
     if (got <= 0) return; /* 0 = nothing new yet, -1 = audio not running */
+
+    if (rec) recorder_push_audio(pcm, n_samples);
+    if (!client->audio_rtp_transport) return;
 
     static uint16_t net_pcm[AUDIO_PERIOD_SAMPLES];
     for (size_t i = 0; i < n_samples; i++)
@@ -573,7 +662,7 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
         struct pollfd pfd;
         pfd.fd = client_fd;
         pfd.events = POLLIN;
-        int poll_ret = poll(&pfd, 1, client.is_playing ? 0 : 5000);
+        int poll_ret = poll(&pfd, 1, client.is_playing ? 0 : (recorder_is_active() ? 20 : 5000));
 
         if (poll_ret < 0) {
             if (errno == EINTR) continue;
@@ -638,6 +727,8 @@ void handle_client(int client_fd, struct sockaddr_storage *client_addr,
             }
             send_audio_frame(&client); /* no-op until the audio track is SETUP */
             send_rtcp_reports(&client); /* no-op for tracks not yet SETUP, or off-interval */
+        } else {
+            drain_venc_ring();
         }
     }
 

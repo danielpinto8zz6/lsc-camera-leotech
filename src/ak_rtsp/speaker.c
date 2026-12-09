@@ -166,7 +166,7 @@ void speaker_say_ip(int interrupt)
 
 /* LEO build25: boot announcements
  *  - first start of a new firmware version (after SD install / OTA): fw_ready
- *    ("The camera is now running the LSC leotech firmware.") - remembered in /etc/config/leo_fw_seen
+ *    ("The camera is now running the custom firmware.") - remembered in /etc/config/leo_fw_seen
  *  - no network 60 s after start: wifi_none (how to connect by QR code), repeated 2x every 5 min */
 #include <pthread.h>
 #include "qr.h"

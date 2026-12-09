@@ -23,6 +23,9 @@
 #include "ircut.h"
 #include "ota.h"
 #include "speaker.h"
+#include "recorder.h"
+#include "motion.h"
+#include "rtsp.h"
 const char *build_version_string(void);  /* version.c (always rebuilt) */
 #include <sys/stat.h>
 
@@ -264,6 +267,32 @@ static void do_list(int fd)
     reply(fd, "ota.status=%s (read-only)", ota_status());
     reply(fd, "venc.minqp=28 (read-only)");
     reply(fd, "venc.maxqp=43 (read-only)");
+    {
+        uint64_t sd_tot = 0, sd_free = 0;
+        char rf[128];
+        recorder_sd_space(&sd_tot, &sd_free);
+        recorder_get_current_file(rf, sizeof(rf));
+        reply(fd, "record.enabled=%s",       recorder_get_enabled() ? "on" : "off");
+        reply(fd, "record.segment_sec=%d",   recorder_get_segment_sec());
+        reply(fd, "record.loop=%s",          recorder_get_loop() ? "on" : "off");
+        reply(fd, "record.min_free_mb=%d",   recorder_get_min_free_mb());
+        reply(fd, "record.on_motion=%s",     recorder_get_on_motion() ? "on" : "off");
+        reply(fd, "record.state=%s (read-only)",      recorder_state_name(recorder_get_state()));
+        reply(fd, "record.sd_mounted=%d (read-only)", recorder_sd_mounted());
+        reply(fd, "record.sd_total_mb=%llu (read-only)", (unsigned long long)sd_tot);
+        reply(fd, "record.sd_free_mb=%llu (read-only)",  (unsigned long long)sd_free);
+        reply(fd, "record.file=%s (read-only)",       rf);
+        reply(fd, "record.bytes=%llu (read-only)",    (unsigned long long)recorder_get_current_bytes());
+    }
+    reply(fd, "motion.enabled=%s",            motion_get_enabled() ? "on" : "off");
+    reply(fd, "motion.sensitivity=%d",        motion_get_sensitivity());
+    reply(fd, "motion.hold_sec=%d",           motion_get_hold_sec());
+    reply(fd, "motion.state=%s (read-only)",  motion_is_detected() ? "motion" : "clear");
+    {
+        char ru[48], rp[48];
+        rtsp_get_auth(ru, sizeof(ru), rp, sizeof(rp));
+        reply(fd, "rtsp.user=%s", ru[0] ? ru : "(none)");
+    }
     reply(fd, ".");
 }
 
@@ -299,6 +328,33 @@ static void do_get(int fd, const char *param)
     else if (!strcmp(param, "config.saved"))          reply(fd, "config.saved=%s", access(CONTROL_CONFIG_FILE, F_OK) == 0 ? "yes" : "no");
     else if (!strcmp(param, "venc.minqp"))            reply(fd, "venc.minqp=28 (read-only)");
     else if (!strcmp(param, "venc.maxqp"))            reply(fd, "venc.maxqp=43 (read-only)");
+    else if (!strcmp(param, "record.enabled"))        reply(fd, "record.enabled=%s", recorder_get_enabled() ? "on" : "off");
+    else if (!strcmp(param, "record.segment_sec"))    reply(fd, "record.segment_sec=%d", recorder_get_segment_sec());
+    else if (!strcmp(param, "record.loop"))           reply(fd, "record.loop=%s", recorder_get_loop() ? "on" : "off");
+    else if (!strcmp(param, "record.min_free_mb"))    reply(fd, "record.min_free_mb=%d", recorder_get_min_free_mb());
+    else if (!strcmp(param, "record.on_motion"))      reply(fd, "record.on_motion=%s", recorder_get_on_motion() ? "on" : "off");
+    else if (!strcmp(param, "motion.enabled"))        reply(fd, "motion.enabled=%s", motion_get_enabled() ? "on" : "off");
+    else if (!strcmp(param, "motion.sensitivity"))    reply(fd, "motion.sensitivity=%d", motion_get_sensitivity());
+    else if (!strcmp(param, "motion.hold_sec"))       reply(fd, "motion.hold_sec=%d", motion_get_hold_sec());
+    else if (!strcmp(param, "motion.state"))          reply(fd, "motion.state=%s", motion_is_detected() ? "motion" : "clear");
+    else if (!strcmp(param, "rtsp.user")) {
+        char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
+        reply(fd, "rtsp.user=%s", ru);
+    }
+    else if (!strcmp(param, "record.state"))          reply(fd, "record.state=%s", recorder_state_name(recorder_get_state()));
+    else if (!strcmp(param, "record.sd_mounted"))     reply(fd, "record.sd_mounted=%d", recorder_sd_mounted());
+    else if (!strcmp(param, "record.sd_total_mb")) {
+        uint64_t t = 0; recorder_sd_space(&t, NULL);
+        reply(fd, "record.sd_total_mb=%llu", (unsigned long long)t);
+    } else if (!strcmp(param, "record.sd_free_mb")) {
+        uint64_t f = 0; recorder_sd_space(NULL, &f);
+        reply(fd, "record.sd_free_mb=%llu", (unsigned long long)f);
+    } else if (!strcmp(param, "record.file")) {
+        char rf[128]; recorder_get_current_file(rf, sizeof(rf));
+        reply(fd, "record.file=%s", rf);
+    } else if (!strcmp(param, "record.bytes")) {
+        reply(fd, "record.bytes=%llu", (unsigned long long)recorder_get_current_bytes());
+    }
     else                                              reply(fd, "ERR unknown param %s", param);
 }
 
@@ -403,6 +459,54 @@ static void do_set(int fd, const char *param, const char *value)
         }
         g_led_set[i] = on;
         reply(fd, "OK %s=%s", param, on ? "on" : "off");
+    } else if (!strcmp(param, "record.enabled")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR invalid record.enabled value %s (want on|off)", value); return; }
+        recorder_set_enabled(on);
+        reply(fd, "OK record.enabled=%s", on ? "on" : "off");
+    } else if (!strcmp(param, "record.segment_sec")) {
+        int v = atoi(value);
+        if (v < 30 || v > 3600) { reply(fd, "ERR record.segment_sec range [30,3600]"); return; }
+        recorder_set_segment_sec(v);
+        reply(fd, "OK record.segment_sec=%d", recorder_get_segment_sec());
+    } else if (!strcmp(param, "record.loop")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR invalid record.loop value %s (want on|off)", value); return; }
+        recorder_set_loop(on);
+        reply(fd, "OK record.loop=%s", on ? "on" : "off");
+    } else if (!strcmp(param, "record.min_free_mb")) {
+        int v = atoi(value);
+        if (v < 50 || v > 4096) { reply(fd, "ERR record.min_free_mb range [50,4096]"); return; }
+        recorder_set_min_free_mb(v);
+        reply(fd, "OK record.min_free_mb=%d", recorder_get_min_free_mb());
+    } else if (!strcmp(param, "record.on_motion")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR invalid record.on_motion value %s (want on|off)", value); return; }
+        recorder_set_on_motion(on);
+        reply(fd, "OK record.on_motion=%s", on ? "on" : "off");
+    } else if (!strcmp(param, "motion.enabled")) {
+        int on = onoff_parse(value);
+        if (on < 0) { reply(fd, "ERR invalid motion.enabled value %s (want on|off)", value); return; }
+        motion_set_enabled(on);
+        reply(fd, "OK motion.enabled=%s", on ? "on" : "off");
+    } else if (!strcmp(param, "motion.sensitivity")) {
+        int v = atoi(value);
+        if (v < 1 || v > 100) { reply(fd, "ERR motion.sensitivity range [1,100]"); return; }
+        motion_set_sensitivity(v);
+        reply(fd, "OK motion.sensitivity=%d", motion_get_sensitivity());
+    } else if (!strcmp(param, "motion.hold_sec")) {
+        int v = atoi(value);
+        if (v < 3 || v > 300) { reply(fd, "ERR motion.hold_sec range [3,300]"); return; }
+        motion_set_hold_sec(v);
+        reply(fd, "OK motion.hold_sec=%d", motion_get_hold_sec());
+    } else if (!strcmp(param, "rtsp.user")) {
+        char rp[48]; rtsp_get_auth(NULL, 0, rp, sizeof(rp));
+        rtsp_set_auth(!strcmp(value, "-") ? "" : value, rp);
+        reply(fd, "OK rtsp.user=%s", !strcmp(value, "-") ? "" : value);
+    } else if (!strcmp(param, "rtsp.pass")) {
+        char ru[48]; rtsp_get_auth(ru, sizeof(ru), NULL, 0);
+        rtsp_set_auth(ru, !strcmp(value, "-") ? "" : value);
+        reply(fd, "OK rtsp.pass=***");
     } else if (!strcmp(param, "venc.minqp") || !strcmp(param, "venc.maxqp")) {
         reply(fd, "ERR %s is read-only in this version "
                   "(requires an encoder restart, not yet implemented)", param);
@@ -442,6 +546,22 @@ static int do_save(int fd)
     fprintf(f, "image.flip %s\n",   g_img_flip ? "on" : "off");
     fprintf(f, "image.mirror %s\n", g_img_mirror ? "on" : "off");
     fprintf(f, "audio.volume %d\n", speaker_get_volume());
+    fprintf(f, "record.enabled %s\n", recorder_get_enabled() ? "on" : "off");
+    fprintf(f, "record.segment_sec %d\n", recorder_get_segment_sec());
+    fprintf(f, "record.loop %s\n", recorder_get_loop() ? "on" : "off");
+    fprintf(f, "record.min_free_mb %d\n", recorder_get_min_free_mb());
+    fprintf(f, "record.on_motion %s\n", recorder_get_on_motion() ? "on" : "off");
+    fprintf(f, "motion.enabled %s\n", motion_get_enabled() ? "on" : "off");
+    fprintf(f, "motion.sensitivity %d\n", motion_get_sensitivity());
+    fprintf(f, "motion.hold_sec %d\n", motion_get_hold_sec());
+    {
+        char ru[48], rp[48];
+        rtsp_get_auth(ru, sizeof(ru), rp, sizeof(rp));
+        if (ru[0] && rp[0]) {
+            fprintf(f, "rtsp.user %s\n", ru);
+            fprintf(f, "rtsp.pass %s\n", rp);
+        }
+    }
     for (int i = 0; i < LED_COUNT; i++) {
         int v = g_led_set[i] >= 0 ? g_led_set[i] : led_read(i);
         if (v >= 0) fprintf(f, "%s %s\n", g_led_key[i], v ? "on" : "off");
