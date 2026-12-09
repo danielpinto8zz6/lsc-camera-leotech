@@ -177,6 +177,12 @@ footer{color:var(--mut);font-size:12.5px;text-align:center;padding:26px 0 10px;d
   <input type="password" id="pold" autocomplete="current-password" placeholder="current password">
   <input type="password" id="pnew" autocomplete="new-password" placeholder="new password (min. 6 characters)">
   <div class="bt"><button class="btn" id="pgo"></button><button class="btn red" id="poff">Turn password off</button></div></div></div>
+ <div class="card"><h3>Wi-Fi network</h3><div class="f">
+  <input type="text" id="wssid" maxlength="32" autocomplete="off" placeholder="Wi-Fi SSID">
+  <input type="password" id="wpass" maxlength="64" autocomplete="new-password" placeholder="Wi-Fi password (empty = open network)">
+  <div class="row" style="border:0;padding:0"><span>Hidden SSID</span><label class="sw"><input type="checkbox" id="whid"><span></span></label></div>
+  <p class="hint">Applies new Wi-Fi credentials and tests DHCP (~40 s). If connection fails, the previous network is automatically restored.</p>
+  <div class="bt"><button class="btn" id="wgo">Connect to Wi-Fi</button></div></div></div>
  <div class="card"><h3>Wi-Fi via QR code</h3>
   <p class="hint">On your phone: Wi-Fi settings → network → Share (QR). Start scanning and hold the phone 20–40 cm in front of the camera. If the camera does not connect within ~40 s, the previous network is restored. Can also be started by holding the reset button for 2 s.</p>
   <div class="row"><span>State</span><b class="val" id="qst">–</b></div>
@@ -292,6 +298,12 @@ $('#cva').onchange=updatePreview;
 document.addEventListener('visibilitychange',()=>{if($('#cva').checked)updatePreview()});
 $('#qgo').onclick=async()=>{const j=await api('qr');if(j.ok){toast('Scanning for QR code…');load()}};
 $('#qno').onclick=async()=>{await api('qr_cancel');load()};
+$('#wgo').onclick=async()=>{const s=$('#wssid').value.trim(),p=$('#wpass').value;
+ if(!s){toast('Enter Wi-Fi SSID',1);return}
+ if(p.length>0&&p.length<8){toast('WPA password must be at least 8 characters',1);return}
+ if(!confirm('Switch camera to Wi-Fi "'+s+'"? If it cannot get an IP within ~40 s, the previous network is restored.'))return;
+ const j=await api('wifi',{ssid:s,pass:p,hidden:$('#whid').checked?1:0});
+ if(j.ok){toast('Switching Wi-Fi…');$('#wpass').value='';load()}};
 $('#srest').onclick=async()=>{const j=await api('restore_sounds');if(j.ok){toast('Built-in sounds restored');load()}};
 $('#ynsave').onclick=async()=>{const j=await api('name',{name:$('#yname').value.trim()});if(j.ok){toast('Name saved');load()}};
 $('#ntpsave').onclick=async()=>{const h=$('#ntph').value.trim()||'-',z=$('#ntptz').value.trim()||'UTC0';

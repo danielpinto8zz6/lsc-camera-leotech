@@ -252,3 +252,53 @@ int qr_wifi_start(int timeout_s)
     if (rc != 0) { g_qr_running = 0; return -1; }
     return 0;
 }
+
+static void *wifi_apply_thread(void *arg)
+{
+    wifi_t *wf = (wifi_t *)arg;
+    sleep(1); /* let HTTP response finish before dropping wlan0 */
+    snprintf(g_qr_status, sizeof g_qr_status, "connecting to %s", wf->ssid);
+    printf("[wifi] applying SSID \"%s\" (%s%s)\n", wf->ssid, wf->pass[0] ? "WPA" : "open", wf->hidden ? ", hidden" : "");
+    int ok = apply_wifi(wf) == 0;
+    memset(wf->pass, 0, sizeof wf->pass);
+    printf("[wifi] %s\n", ok ? "connected" : "FAILED - previous network restored");
+    snprintf(g_qr_status, sizeof g_qr_status, ok ? "connected to %s" : "failed (%s), previous network restored", wf->ssid);
+    speaker_stop(); speaker_play_sys(ok ? "wifi_ok" : "wifi_fail");
+    if (ok) { sleep(3); speaker_say_ip(0); }
+    free(wf);
+    g_qr_running = 0;
+    return NULL;
+}
+
+int qr_apply_wifi_async(const char *ssid, const char *pass, int hidden)
+{
+    if (!ssid || !ssid[0]) return -EINVAL;
+    size_t sl = strlen(ssid);
+    if (sl > 32) return -EINVAL;
+    size_t pl = pass ? strlen(pass) : 0;
+    if (pl > 0 && (pl < 8 || pl > 64 || (pl == 64 && !is_hex64(pass, pl))))
+        return -EINVAL;
+    if (g_qr_running) return 1;
+
+    wifi_t *wf = calloc(1, sizeof(*wf));
+    if (!wf) return -ENOMEM;
+    memcpy(wf->ssid, ssid, sl);
+    wf->ssid_len = sl;
+    if (pl > 0) memcpy(wf->pass, pass, pl);
+    wf->hidden = hidden ? 1 : 0;
+
+    g_qr_running = 1;
+    g_qr_cancel  = 0;
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 128 * 1024);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&t, &at, wifi_apply_thread, wf);
+    pthread_attr_destroy(&at);
+    if (rc != 0) {
+        memset(wf->pass, 0, sizeof wf->pass);
+        free(wf);
+        g_qr_running = 0;
+        return -1;
+    }
+    return 0;
+}

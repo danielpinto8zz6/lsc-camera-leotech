@@ -729,6 +729,17 @@ static void handle(req_t *r)
         int rc = qr_wifi_start(120); if (rc < 0) jerr(r->fd, 500, "cannot start"); else jok(r->fd);
     } else if (!strcmp(api, "qr_cancel")) {
         qr_cancel(); jok(r->fd);
+    } else if (!strcmp(api, "wifi")) {
+        char ssid[40], pw[72], hid[8];
+        form_get(body, "ssid", ssid, sizeof ssid);
+        form_get(body, "pass", pw, sizeof pw);
+        form_get(body, "hidden", hid, sizeof hid);
+        int rc = qr_apply_wifi_async(ssid, pw, atoi(hid));
+        memset(pw, 0, sizeof pw);
+        if (rc == 0) jok(r->fd);
+        else if (rc == 1) jerr(r->fd, 409, "Wi-Fi setup already in progress");
+        else if (rc == -EINVAL) jerr(r->fd, 400, "invalid SSID or password (min 8 chars for WPA)");
+        else jerr(r->fd, 500, "cannot start Wi-Fi switch");
     } else if (!strcmp(api, "restore_sounds")) {
         speaker_restore_builtins(); mqtt_rediscover(); jok(r->fd);
     } else if (!strcmp(api, "stop")) {
