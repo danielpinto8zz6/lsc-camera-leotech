@@ -36,6 +36,7 @@ ASM_SRCS = arm_atomics.S
 SRCS    = main.c \
           ota.c \
           md5.c \
+          sha1.c \
           speaker.c \
           mqtt.c \
           web.c \

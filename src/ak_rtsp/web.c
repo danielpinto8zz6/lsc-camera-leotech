@@ -31,6 +31,7 @@
 #include "speaker.h"
 #include "ota.h"
 #include "md5.h"
+#include "sha1.h"
 #include "qr.h"
 #include "ak_rtsp.h"
 #include "web_html.h"
@@ -47,11 +48,31 @@ static int             g_fail_count = 0;
 static time_t          g_fail_until = 0;
 
 /* ---------------- password ---------------- */
+#define WEB_PBKDF2_ITERS 8192
+
+static int ct_eq(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la != lb) return 0;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < la; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 static void md5hex(const char *s, char out[33])
 {
     md5_ctx c; uint8_t d[16];
     md5_init(&c); md5_update(&c, s, strlen(s)); md5_final(&c, d);
     for (int i = 0; i < 16; i++) sprintf(out + i * 2, "%02x", d[i]);
+}
+
+static void pbkdf2hex(const char *salt, const char *pw, char out[41])
+{
+    uint8_t dk[20];
+    pbkdf2_hmac_sha1((const uint8_t *)pw, strlen(pw),
+                     (const uint8_t *)salt, strlen(salt),
+                     WEB_PBKDF2_ITERS, dk, sizeof(dk));
+    for (int i = 0; i < 20; i++) sprintf(out + i * 2, "%02x", dk[i]);
 }
 
 static void rand_hex(char *out, int bytes)
@@ -62,15 +83,17 @@ static void rand_hex(char *out, int bytes)
     for (int i = 0; i < bytes; i++) sprintf(out + i * 2, "%02x", b[i]);
 }
 
-static int pass_load(char salt[33], char hash[33])
+static int pass_load(char salt[33], char hash[65], int *is_pbkdf2)
 {
     salt[0] = hash[0] = 0;
+    if (is_pbkdf2) *is_pbkdf2 = 0;
     FILE *f = fopen(WEB_CONFIG_FILE, "r"); if (!f) return -1;
     char line[128];
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "salt ", 5)) snprintf(salt, 33, "%s", line + 5);
-        if (!strncmp(line, "hash ", 5)) snprintf(hash, 33, "%s", line + 5);
+        if (!strncmp(line, "hash ", 5)) snprintf(hash, 65, "%s", line + 5);
+        if (!strcmp(line, "algo pbkdf2") && is_pbkdf2) *is_pbkdf2 = 1;
     }
     fclose(f);
     return (salt[0] && hash[0]) ? 0 : -1;
@@ -79,8 +102,8 @@ static int pass_load(char salt[33], char hash[33])
 /* 0 = not configured (first-time setup), 1 = password, 2 = no password */
 static int auth_mode(void)
 {
-    char s[33], h[33];
-    if (pass_load(s, h) == 0) return 1;
+    char s[33], h[65];
+    if (pass_load(s, h, NULL) == 0) return 1;
     FILE *f = fopen(WEB_CONFIG_FILE, "r"); if (!f) return 0;
     char line[64]; int none = 0;
     while (fgets(line, sizeof line, f)) if (!strncmp(line, "nopass 1", 8)) none = 1;
@@ -99,28 +122,43 @@ static int pass_set_none(void)
     return 0;
 }
 
-static int pass_check(const char *pw)
+static int pass_store_opts(const char *pw, int clear_sessions)
 {
-    char s[33], h[33], buf[200], calc[33];
-    if (pass_load(s, h)) return 0;
-    snprintf(buf, sizeof buf, "%s:%s", s, pw); md5hex(buf, calc);
-    return !strcmp(calc, h);
-}
-
-static int pass_store(const char *pw)
-{
-    char s[33], buf[200], h[33];
+    char s[33], h[41];
     rand_hex(s, 16);
-    snprintf(buf, sizeof buf, "%s:%s", s, pw); md5hex(buf, h);
+    pbkdf2hex(s, pw, h);
     const char *tmp = WEB_CONFIG_FILE ".tmp";
     FILE *f = fopen(tmp, "w"); if (!f) return -1;
     fchmod(fileno(f), 0600);
-    fprintf(f, "salt %s\nhash %s\n", s, h);
+    fprintf(f, "algo pbkdf2\nsalt %s\nhash %s\n", s, h);
     fflush(f); fsync(fileno(f)); fclose(f);
     if (rename(tmp, WEB_CONFIG_FILE)) { unlink(tmp); return -1; }
     sync();
-    pthread_mutex_lock(&g_web_lock); memset(g_sess, 0, sizeof g_sess); pthread_mutex_unlock(&g_web_lock);
+    if (clear_sessions) {
+        pthread_mutex_lock(&g_web_lock); memset(g_sess, 0, sizeof g_sess); pthread_mutex_unlock(&g_web_lock);
+    }
     return 0;
+}
+
+static int pass_store(const char *pw) { return pass_store_opts(pw, 1); }
+
+static int pass_check(const char *pw)
+{
+    char s[33], h[65];
+    int is_pbkdf2 = 0;
+    if (pass_load(s, h, &is_pbkdf2)) return 0;
+    if (is_pbkdf2) {
+        char calc[41];
+        pbkdf2hex(s, pw, calc);
+        return ct_eq(calc, h);
+    }
+    /* Legacy salted MD5: verify and transparently upgrade to PBKDF2-HMAC-SHA1 */
+    char buf[200], calc[33];
+    snprintf(buf, sizeof buf, "%s:%s", s, pw);
+    md5hex(buf, calc);
+    if (!ct_eq(calc, h)) return 0;
+    pass_store_opts(pw, 0);
+    return 1;
 }
 
 int web_reset_password(void)
