@@ -39,10 +39,31 @@ typedef struct {
  * Shared state (protected by g_lock)
  * ------------------------------------------------------------------------- */
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_cond;
+static int             g_cond_inited = 0;
 static pthread_t       g_thread;
 static int             g_started = 0;
 static int             g_quit    = 0;
+
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static void cond_timedwait_ms(long ms)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec  += ms / 1000;
+    ts.tv_nsec += (ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+}
 
 /* Config */
 static int g_enabled     = 0;
@@ -239,23 +260,26 @@ static int ensure_free_space(int min_free_mb, int allow_loop, const char *active
  * RIFF AVI writer
  * ------------------------------------------------------------------------- */
 typedef struct {
-    FILE    *fp;
-    FILE    *idx_fp;
-    char     filename[128];
-    char     fullpath[256];
-    long     riff_size_off;
-    long     avih_frames_off;
-    long     vids_len_off;
-    long     auds_len_off;
-    long     movi_list_off;
-    long     movi_size_off;
-    uint32_t video_frames;
-    uint32_t audio_samples;
-    uint32_t idx_entries;
-    uint64_t bytes_written;
-    time_t   start_time;
-    uint32_t first_ts_ms;
-    int      has_first_ts;
+    FILE     *fp;
+    FILE     *idx_fp;
+    char      filename[128];
+    char      fullpath[256];
+    long      riff_size_off;
+    long      avih_usec_off;
+    long      avih_frames_off;
+    long      vids_rate_off;
+    long      vids_len_off;
+    long      auds_len_off;
+    long      movi_list_off;
+    long      movi_size_off;
+    uint32_t  video_frames;
+    uint32_t  audio_samples;
+    uint32_t  idx_entries;
+    uint64_t  bytes_written;
+    long long start_mono_ms;
+    uint32_t  first_ts_ms;
+    uint32_t  last_ts_ms;
+    int       has_first_ts;
 } avi_writer_t;
 
 static void put_le16(FILE *f, uint16_t v)
@@ -303,9 +327,13 @@ static void make_filename(char *name_out, size_t cap)
         char path[256];
         snprintf(path, sizeof(path), "%s/%s", RECORD_DIR, name_out);
         if (access(path, F_OK) != 0) return;
-        snprintf(name_out, cap, "%04d-%02d-%02d/%02d%02d%02d_%u.avi",
-                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                 tm.tm_hour, tm.tm_min, tm.tm_sec, (unsigned)(now % 100));
+        for (unsigned idx = 1; idx < 1000; idx++) {
+            snprintf(name_out, cap, "%04d-%02d-%02d/%02d%02d%02d_%u.avi",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                     tm.tm_hour, tm.tm_min, tm.tm_sec, idx);
+            snprintf(path, sizeof(path), "%s/%s", RECORD_DIR, name_out);
+            if (access(path, F_OK) != 0) return;
+        }
         return;
     }
 
@@ -350,6 +378,7 @@ static int avi_open(avi_writer_t *w)
     /* 'avih' (56 bytes) */
     put_fcc(w->fp, "avih");
     put_le32(w->fp, 56);
+    w->avih_usec_off = ftell(w->fp);
     put_le32(w->fp, 1000000 / ENC_FPS); /* dwMicroSecPerFrame */
     put_le32(w->fp, 250000);            /* dwMaxBytesPerSec */
     put_le32(w->fp, 0);                 /* dwPaddingGranularity */
@@ -376,6 +405,7 @@ static int avi_open(avi_writer_t *w)
     put_fcc(w->fp, "H264");
     put_le32(w->fp, 0); put_le32(w->fp, 0); put_le32(w->fp, 0);
     put_le32(w->fp, 1000);              /* dwScale */
+    w->vids_rate_off = ftell(w->fp);
     put_le32(w->fp, ENC_FPS * 1000);    /* dwRate */
     put_le32(w->fp, 0);                 /* dwStart */
     w->vids_len_off = ftell(w->fp);
@@ -448,8 +478,15 @@ static int avi_open(avi_writer_t *w)
     w->movi_list_off = ftell(w->fp); /* points to 'movi' tag */
     put_fcc(w->fp, "movi");
 
-    w->start_time    = time(NULL);
+    w->start_mono_ms = mono_ms();
     w->bytes_written = (uint64_t)ftell(w->fp);
+    if (ferror(w->fp)) {
+        fclose(w->fp);
+        w->fp = NULL;
+        if (w->idx_fp) { fclose(w->idx_fp); w->idx_fp = NULL; }
+        unlink(REC_IDX_TMP_PATH);
+        return -1;
+    }
     printf("[recorder] opened %s\n", w->fullpath);
     return 0;
 }
@@ -504,6 +541,17 @@ static void avi_close(avi_writer_t *w)
     long file_end = ftell(w->fp);
     if (file_end > 8)
         patch_le32(w->fp, w->riff_size_off, (uint32_t)(file_end - 8));
+    if (w->video_frames >= 2 && w->has_first_ts) {
+        uint32_t span_ms = w->last_ts_ms - w->first_ts_ms;
+        if (span_ms >= 500) {
+            uint64_t rate_m = ((uint64_t)(w->video_frames - 1) * 1000000ULL + span_ms / 2) / span_ms;
+            if (rate_m < 1000)  rate_m = 1000;
+            if (rate_m > 60000) rate_m = 60000;
+            uint32_t usec = (uint32_t)((1000000000ULL + rate_m / 2) / rate_m);
+            patch_le32(w->fp, w->avih_usec_off, usec);
+            patch_le32(w->fp, w->vids_rate_off, (uint32_t)rate_m);
+        }
+    }
     patch_le32(w->fp, w->avih_frames_off, w->video_frames);
     patch_le32(w->fp, w->vids_len_off, w->video_frames);
     patch_le32(w->fp, w->auds_len_off, w->audio_samples);
@@ -630,7 +678,8 @@ void recorder_push_video(const uint8_t *data, size_t len, uint32_t ts_ms, int is
     pthread_mutex_lock(&g_lock);
     if (g_enabled && g_ring) {
         ring_push(PKT_VIDEO, (uint8_t)(is_keyframe ? 1 : 0), ts_ms, data, len);
-        pthread_cond_signal(&g_cond);
+        if (!g_on_motion || motion_is_detected())
+            pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -641,7 +690,8 @@ void recorder_push_audio(const int16_t *pcm, size_t n_samples)
     pthread_mutex_lock(&g_lock);
     if (g_enabled && g_ring) {
         ring_push(PKT_AUDIO, 1, 0, pcm, n_samples * sizeof(int16_t));
-        pthread_cond_signal(&g_cond);
+        if (!g_on_motion || motion_is_detected())
+            pthread_cond_signal(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -655,7 +705,8 @@ static void *recorder_thread(void *arg)
     avi_writer_t avi;
     memset(&avi, 0, sizeof(avi));
     uint8_t *pkt_buf = malloc(REC_RING_SIZE / 2);
-    time_t last_sd_check = 0;
+    long long last_sd_check_ms = 0;
+    long long last_space_check_ms = 0;
 
     for (;;) {
         pthread_mutex_lock(&g_lock);
@@ -669,11 +720,7 @@ static void *recorder_thread(void *arg)
                 g_cur_bytes = 0;
             }
             if (g_enabled && g_on_motion) {
-                struct timespec ts;
-                clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_nsec += 200000000L; /* 200ms poll for motion changes */
-                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-                pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+                cond_timedwait_ms(200); /* 200ms poll for motion changes */
             } else {
                 pthread_cond_wait(&g_cond, &g_lock);
             }
@@ -721,21 +768,18 @@ static void *recorder_thread(void *arg)
         int allow_loop  = g_loop;
         int min_free_mb = g_min_free_mb;
         if (!have_pkt) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 50000000L; /* 50ms */
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+            cond_timedwait_ms(50);
             pthread_mutex_unlock(&g_lock);
             continue;
         }
         pthread_mutex_unlock(&g_lock);
 
+        long long now_m = mono_ms();
+
         /* Ensure SD card is mounted */
         if (!recorder_sd_mounted()) {
-            time_t now = time(NULL);
-            if (now - last_sd_check >= 3) {
-                last_sd_check = now;
+            if (last_sd_check_ms == 0 || now_m - last_sd_check_ms >= 3000) {
+                last_sd_check_ms = now_m;
                 if (recorder_sd_mount() != 0) {
                     pthread_mutex_lock(&g_lock);
                     g_state = REC_STATE_WAITING_SD;
@@ -750,10 +794,24 @@ static void *recorder_thread(void *arg)
             }
         }
 
+        /* Periodic free-space check during long segments */
+        if (avi.fp && now_m - last_space_check_ms >= 10000) {
+            last_space_check_ms = now_m;
+            int sp = ensure_free_space(min_free_mb, allow_loop, avi.filename);
+            if (sp == 1) {
+                avi_close(&avi);
+                pthread_mutex_lock(&g_lock);
+                g_state = REC_STATE_FULL;
+                g_cur_file[0] = '\0';
+                g_cur_bytes = 0;
+                pthread_mutex_unlock(&g_lock);
+                continue;
+            }
+        }
+
         /* Rotate segment on keyframe when segment duration elapsed */
         if (avi.fp && hdr.type == PKT_VIDEO && hdr.keyframe) {
-            time_t now = time(NULL);
-            if (now - avi.start_time >= seg_sec) {
+            if (now_m - avi.start_mono_ms >= (long long)seg_sec * 1000LL) {
                 avi_close(&avi);
             }
         }
@@ -783,6 +841,7 @@ static void *recorder_thread(void *arg)
             snprintf(g_cur_file, sizeof(g_cur_file), "%s", avi.filename);
             g_cur_bytes = avi.bytes_written;
             pthread_mutex_unlock(&g_lock);
+            last_space_check_ms = now_m;
         }
 
         /* Write chunk */
@@ -791,8 +850,14 @@ static void *recorder_thread(void *arg)
             if (avi_write_chunk(&avi, "00dc", pkt_buf, hdr.len,
                                 hdr.keyframe ? 0x10u : 0u) < 0)
                 wr_err = 1;
-            else
+            else {
+                if (!avi.has_first_ts) {
+                    avi.first_ts_ms  = hdr.ts_ms;
+                    avi.has_first_ts = 1;
+                }
+                avi.last_ts_ms = hdr.ts_ms;
                 avi.video_frames++;
+            }
         } else if (hdr.type == PKT_AUDIO) {
             if (avi_write_chunk(&avi, "01wb", pkt_buf, hdr.len, 0x10u) < 0)
                 wr_err = 1;
@@ -803,6 +868,7 @@ static void *recorder_thread(void *arg)
         if (wr_err) {
             printf("[recorder] write error on %s, closing segment\n", avi.filename);
             avi_close(&avi);
+            if (allow_loop) ensure_free_space(min_free_mb, 1, NULL);
             pthread_mutex_lock(&g_lock);
             g_state = REC_STATE_ERROR;
             g_cur_file[0] = '\0';
@@ -830,6 +896,14 @@ int recorder_start(void)
     if (g_started) {
         pthread_mutex_unlock(&g_lock);
         return 0;
+    }
+    if (!g_cond_inited) {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_cond, &cattr);
+        pthread_condattr_destroy(&cattr);
+        g_cond_inited = 1;
     }
     g_ring = malloc(REC_RING_SIZE);
     if (!g_ring) {
