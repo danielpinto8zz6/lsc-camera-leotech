@@ -24,6 +24,7 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/reboot.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -102,7 +103,7 @@ static void cfg_defaults(mqtt_cfg_t *c)
 {
     memset(c, 0, sizeof *c);
     c->enabled = 0; c->port = 1883;
-    snprintf(c->name, sizeof c->name, "LSC kamera");
+    snprintf(c->name, sizeof c->name, "LSC Camera");
 }
 
 static void cfg_load(void)
@@ -137,6 +138,7 @@ int mqtt_set_cfg(const mqtt_cfg_t *c)
 {
     const char *tmp = MQTT_CONFIG_FILE ".tmp";
     FILE *f = fopen(tmp, "w"); if (!f) return -1;
+    fchmod(fileno(f), 0600);
     fprintf(f, "enabled %d\nhost %s\nport %d\nuser %s\npass %s\nname %s\n",
             c->enabled, c->host, c->port, c->user, c->pass, c->name);
     fflush(f); fsync(fileno(f)); fclose(f);
@@ -151,7 +153,7 @@ void mqtt_rediscover(void) { g_rediscover = 1; }
 int  mqtt_connected(void)  { return g_connected; }
 void mqtt_status(char *out, size_t cap)
 {
-    snprintf(out, cap, "%s", g_connected ? "připojeno" : g_err);
+    snprintf(out, cap, "%s", g_connected ? "connected" : g_err);
 }
 
 /* ---------------- MQTT wire ---------------- */

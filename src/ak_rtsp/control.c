@@ -526,6 +526,7 @@ static int do_save(int fd)
     const char *tmp = CONTROL_CONFIG_FILE ".tmp";
     FILE *f = fopen(tmp, "w");
     if (!f) { reply(fd, "ERR cannot write %s: %s", tmp, strerror(errno)); return -1; }
+    fchmod(fileno(f), 0600);
 
     fprintf(f, "# ak_rtsp persistent settings - written by SAVE on port 8091\n");
     fprintf(f, "ae.stable_range %d\n", a.stable_range);

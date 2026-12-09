@@ -91,6 +91,7 @@ static int pass_set_none(void)
 {
     const char *tmp = WEB_CONFIG_FILE ".tmp";
     FILE *f = fopen(tmp, "w"); if (!f) return -1;
+    fchmod(fileno(f), 0600);
     fprintf(f, "nopass 1\n"); fflush(f); fsync(fileno(f)); fclose(f);
     if (rename(tmp, WEB_CONFIG_FILE)) { unlink(tmp); return -1; }
     sync();
@@ -112,6 +113,7 @@ static int pass_store(const char *pw)
     snprintf(buf, sizeof buf, "%s:%s", s, pw); md5hex(buf, h);
     const char *tmp = WEB_CONFIG_FILE ".tmp";
     FILE *f = fopen(tmp, "w"); if (!f) return -1;
+    fchmod(fileno(f), 0600);
     fprintf(f, "salt %s\nhash %s\n", s, h);
     fflush(f); fsync(fileno(f)); fclose(f);
     if (rename(tmp, WEB_CONFIG_FILE)) { unlink(tmp); return -1; }
@@ -358,6 +360,7 @@ static void handle(req_t *r)
         json(r->fd, setup ? 200 : 401, setup ? "{\"ok\":0,\"setup\":1}" : "{\"ok\":0,\"login\":1}"); return;
     }
     if (!strcmp(api, "setup") || !strcmp(api, "login")) {
+        if (strcmp(r->method, "POST") != 0) { jerr(r->fd, 405, "POST required"); return; }
         char *body = read_body(r->fd, r->clen, 2048); if (!body) { jerr(r->fd, 400, "bad body"); return; }
         char pw[100]; form_get(body, "pass", pw, sizeof pw); free(body);
         if (!strcmp(api, "setup")) {
@@ -388,8 +391,14 @@ static void handle(req_t *r)
     if (!authed) { jerr(r->fd, 401, "not logged in"); return; }
 
     if (!strcmp(api, "state")) { state_json(r->fd); return; }
-    if (!strcmp(api, "logout")) { sess_drop(r->cookie_sid); respond(r->fd, 200, "application/json", "Set-Cookie: sid=; Path=/; Max-Age=0\r\n", "{\"ok\":1}", 8); return; }
-    if (!strcmp(api, "ota")) { do_ota(r); return; }
+    if (!strcmp(api, "logout")) {
+        if (strcmp(r->method, "POST") != 0) { jerr(r->fd, 405, "POST required"); return; }
+        sess_drop(r->cookie_sid); respond(r->fd, 200, "application/json", "Set-Cookie: sid=; Path=/; Max-Age=0\r\n", "{\"ok\":1}", 8); return;
+    }
+    if (!strcmp(api, "ota")) {
+        if (strcmp(r->method, "POST") != 0) { jerr(r->fd, 405, "POST required"); return; }
+        do_ota(r); return;
+    }
     if (!strcmp(api, "frame")) {   /* LEO build17: raw NV12 640x360 sub-channel snapshot */
         if (!g_vi_sub_bufs[0]) { jerr(r->fd, 500, "no frame"); return; }
         size_t n = 640 * 360 * 3 / 2;
@@ -513,6 +522,7 @@ static void handle(req_t *r)
         free(buf); close(fd); return;
     }
     if (!strcmp(api, "sound") || !strcmp(api, "playraw")) {
+        if (strcmp(r->method, "POST") != 0) { jerr(r->fd, 405, "POST required"); return; }
         long max = (long)SPEAKER_USER_MAX_SAMPLES * 2;
         if (r->clen <= 0 || r->clen > max) { jerr2(r->fd, 413, "long", "sound too long (max 20 s)"); return; }
         char *body = read_body(r->fd, r->clen, max); if (!body) { jerr(r->fd, 400, "transfer failed"); return; }
@@ -528,6 +538,7 @@ static void handle(req_t *r)
         return;
     }
 
+    if (strcmp(r->method, "POST") != 0) { jerr(r->fd, 405, "POST required"); return; }
     char *body = read_body(r->fd, r->clen > 0 ? r->clen : 0, 4096);
     if (!body) { jerr(r->fd, 400, "bad body"); return; }
 
