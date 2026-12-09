@@ -223,7 +223,7 @@ static int mq_publish(const char *topic, const char *payload, int retain)
     return mq_publish_bin(topic, payload, strlen(payload), retain);
 }
 
-static void publish_snapshot(void)
+static void publish_snapshot_q(int quality)
 {
     if (!g_vi_sub_bufs[0] || g_sock < 0) return;
     const int W = 640, H = 360;
@@ -232,7 +232,7 @@ static void publish_snapshot(void)
     if (!src) return;
     memcpy(src, g_vi_sub_bufs[0], nv12_sz);
     size_t jpg_sz = 0;
-    uint8_t *jpg = jpeg_encode_nv12(src, W, H, 75, &jpg_sz);
+    uint8_t *jpg = jpeg_encode_nv12(src, W, H, quality, &jpg_sz);
     free(src);
     if (!jpg) return;
     char topic[64];
@@ -240,6 +240,8 @@ static void publish_snapshot(void)
     mq_publish_bin(topic, jpg, jpg_sz, 1);
     free(jpg);
 }
+
+static void publish_snapshot(void) { publish_snapshot_q(75); }
 
 static int mq_subscribe(unsigned short pid, const char *topic)
 {
@@ -400,6 +402,8 @@ static void publish_discovery(void)
     disc("sensor", "ip", e);
     snprintf(e, sizeof e, "\"name\":\"Snapshot\",\"ic\":\"mdi:camera\",\"topic\":\"%s/snapshot\"", g_base);
     disc("camera", "snapshot", e);
+    snprintf(e, sizeof e, "\"name\":\"Take snapshot\",\"ic\":\"mdi:camera-iris\",\"cmd_t\":\"%s/snapshot/get\"", g_base);
+    disc("button", "snapshot_now", e);
     snprintf(e, sizeof e, "\"name\":\"Stop sound\",\"ic\":\"mdi:stop\",\"cmd_t\":\"%s/stop\"", g_base);
     disc("button", "stop", e);
     snprintf(e, sizeof e, "\"name\":\"Restart camera\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\",\"cmd_t\":\"%s/restart\"", g_base);
@@ -470,8 +474,9 @@ static void handle_cmd(const char *topic, const char *payload)
     if (strncmp(topic, g_base, bl) || topic[bl] != '/') return;
     const char *k = topic + bl + 1;
     printf("[mqtt] cmd %s = %s\n", k, payload);
-    if (!strcmp(k, "play"))    { speaker_play(payload); return; }
-    if (!strcmp(k, "stop"))    { speaker_stop(); return; }
+    if (!strcmp(k, "play"))         { speaker_play(payload); return; }
+    if (!strcmp(k, "stop"))         { speaker_stop(); return; }
+    if (!strcmp(k, "snapshot/get")) { publish_snapshot_q(82); return; }
     if (!strcmp(k, "restart")) {
         char w[64]; snprintf(w, sizeof w, "%s/status", g_base); mq_publish(w, "offline", 1);
         printf("[mqtt] restart requested\n");
@@ -541,6 +546,7 @@ static int mq_connect(const mqtt_cfg_t *c)
     snprintf(sub, sizeof sub, "%s/play", g_base);  mq_subscribe(2, sub);
     snprintf(sub, sizeof sub, "%s/stop", g_base);  mq_subscribe(3, sub);
     snprintf(sub, sizeof sub, "%s/restart", g_base); mq_subscribe(4, sub);
+    snprintf(sub, sizeof sub, "%s/snapshot/get", g_base); mq_subscribe(6, sub);
     mq_subscribe(5, "homeassistant/status");
     return 0;
 fail:
@@ -598,8 +604,16 @@ static void *mqtt_loop(void *arg)
             free(pl);
             long long now = now_ms();
             int cur_motion = motion_is_detected();
-            if ((cur_motion && !prev_motion) || now - last_snap > 60000) {
-                publish_snapshot();
+            if (cur_motion && !prev_motion) {
+                publish_states(0);
+                last_state = now;
+                publish_snapshot_q(82);
+                last_snap = now;
+            } else if (cur_motion && now - last_snap >= 3000) {
+                publish_snapshot_q(82);
+                last_snap = now;
+            } else if (!cur_motion && now - last_snap >= 60000) {
+                publish_snapshot_q(75);
                 last_snap = now;
             }
             prev_motion = cur_motion;
