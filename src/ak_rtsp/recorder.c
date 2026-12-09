@@ -518,6 +518,42 @@ static int avi_write_chunk(avi_writer_t *w, const char *fcc, const void *data,
     return 0;
 }
 
+static void avi_patch_headers(avi_writer_t *w, long movi_end, long file_end)
+{
+    if (movi_end > w->movi_list_off)
+        patch_le32(w->fp, w->movi_size_off, (uint32_t)(movi_end - w->movi_list_off));
+    if (file_end > 8)
+        patch_le32(w->fp, w->riff_size_off, (uint32_t)(file_end - 8));
+    if (w->video_frames >= 2 && w->has_first_ts) {
+        uint32_t span_ms = w->last_ts_ms - w->first_ts_ms;
+        if (span_ms >= 500) {
+            uint64_t rate_m = ((uint64_t)(w->video_frames - 1) * 1000000ULL + span_ms / 2) / span_ms;
+            if (rate_m < 1000)  rate_m = 1000;
+            if (rate_m > 60000) rate_m = 60000;
+            uint32_t usec = (uint32_t)((1000000000ULL + rate_m / 2) / rate_m);
+            patch_le32(w->fp, w->avih_usec_off, usec);
+            patch_le32(w->fp, w->vids_rate_off, (uint32_t)rate_m);
+        }
+    }
+    patch_le32(w->fp, w->avih_frames_off, w->video_frames);
+    patch_le32(w->fp, w->vids_len_off, w->video_frames);
+    patch_le32(w->fp, w->auds_len_off, w->audio_samples);
+}
+
+/* Flush and patch RIFF/movi/stream headers in place so that an abrupt power
+ * cut still leaves a valid, playable AVI up to the latest checkpoint. */
+static void avi_checkpoint(avi_writer_t *w)
+{
+    if (!w->fp || w->video_frames == 0) return;
+    fflush(w->fp);
+    long cur = ftell(w->fp);
+    if (cur <= w->movi_list_off) return;
+    avi_patch_headers(w, cur, cur);
+    fseek(w->fp, cur, SEEK_SET);
+    fflush(w->fp);
+    fsync(fileno(w->fp));
+}
+
 static void avi_close(avi_writer_t *w)
 {
     if (!w->fp) return;
@@ -539,22 +575,7 @@ static void avi_close(avi_writer_t *w)
     }
 
     long file_end = ftell(w->fp);
-    if (file_end > 8)
-        patch_le32(w->fp, w->riff_size_off, (uint32_t)(file_end - 8));
-    if (w->video_frames >= 2 && w->has_first_ts) {
-        uint32_t span_ms = w->last_ts_ms - w->first_ts_ms;
-        if (span_ms >= 500) {
-            uint64_t rate_m = ((uint64_t)(w->video_frames - 1) * 1000000ULL + span_ms / 2) / span_ms;
-            if (rate_m < 1000)  rate_m = 1000;
-            if (rate_m > 60000) rate_m = 60000;
-            uint32_t usec = (uint32_t)((1000000000ULL + rate_m / 2) / rate_m);
-            patch_le32(w->fp, w->avih_usec_off, usec);
-            patch_le32(w->fp, w->vids_rate_off, (uint32_t)rate_m);
-        }
-    }
-    patch_le32(w->fp, w->avih_frames_off, w->video_frames);
-    patch_le32(w->fp, w->vids_len_off, w->video_frames);
-    patch_le32(w->fp, w->auds_len_off, w->audio_samples);
+    avi_patch_headers(w, movi_end, file_end);
 
     fflush(w->fp);
     fsync(fileno(w->fp));
@@ -794,9 +815,10 @@ static void *recorder_thread(void *arg)
             }
         }
 
-        /* Periodic free-space check during long segments */
+        /* Periodic free-space check & power-loss header checkpoint during recording */
         if (avi.fp && now_m - last_space_check_ms >= 10000) {
             last_space_check_ms = now_m;
+            avi_checkpoint(&avi);
             int sp = ensure_free_space(min_free_mb, allow_loop, avi.filename);
             if (sp == 1) {
                 avi_close(&avi);
